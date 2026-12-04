@@ -21,7 +21,11 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
+# one thread per MPI rank (the Jungfrau calib and numpy would oversubscribe the node otherwise)
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+    os.environ.setdefault(_v, '1')
+
+import numpy as np  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -38,6 +42,7 @@ def parse(argv=None):
     p.add_argument('--runsum', action='store_true', help='force the full Jungfrau run sum')
     p.add_argument('--batch', type=int, default=200)
     p.add_argument('--xtc-dir', default=None)
+    p.add_argument('--all-streams', action='store_true', help='do not restrict DataSource detectors')
     return p.parse_args(argv)
 
 
@@ -68,7 +73,7 @@ def box(img, bx):
 
 
 def sidecar_kind(exp, run):
-    hits = glob.glob(f'/sdf/data/lcls/ds/mfx/{exp}/results/**/run{run:04d}_points.json', recursive=True)
+    hits = glob.glob(f'/sdf/data/lcls/ds/mfx/{exp}/results/shift_*/points/run{run:04d}_points.json')
     for h in sorted(hits, key=os.path.getmtime)[::-1]:
         try:
             return json.load(open(h)).get('kind')
@@ -93,6 +98,22 @@ def main(argv=None):
     from psana import DataSource
     t_start = time.time()
     dsargs = dict(exp=exp, run=a.run, batch_size=a.batch)
+    # read only the streams used (IO and calib-constant fetch dominate otherwise)
+    want = [cfg.DETS['timing'], cfg.DETS['gasdet'], cfg.DETS['ebeam'], cfg.DETS['zyla'], *cfg.BLD]
+    jroi = cfg.jf_rois(a.run)
+    kind = sidecar_kind(exp, a.run)
+    runsum_full = not a.no_jungfrau and (a.runsum or jroi is None or kind == 'rowland_align')
+    if not a.no_jungfrau:
+        if runsum_full or not getattr(cfg, 'JF_STREAM_SUBSET', False):
+            want.append(cfg.DETS['jungfrau'])          # every module (ROI choice runs, default)
+        else:
+            # only the streams holding the Rowland-line modules (IO dominates: 1 MB/module/shot)
+            want += [f"{cfg.DETS['jungfrau']}_{m}" for m in jroi['module_subset']]
+    if not a.no_seer:
+        want.append(cfg.DETS['seer'])
+    want += ['epicsinfo', 'epics'] + sorted({c for v in cfg.EPICS.values() for c in v})
+    if not a.all_streams:
+        dsargs['detectors'] = want
     if a.max_events:
         dsargs['max_events'] = a.max_events
     if a.xtc_dir:
@@ -141,15 +162,16 @@ def main(argv=None):
                     epics[canon] = d
                     ep_map[canon] = c
                 break
-    jroi = cfg.jf_rois(a.run)
     sroi = cfg.seer_roi(a.run)
     zd = cfg.zyla_dark(a.run)
     zdark = np.load(zd['path']).astype(np.float32) if zd else None
-    kind = sidecar_kind(exp, a.run)
-    runsum_full = jf is not None and (a.runsum or jroi is None or kind == 'rowland_align')
+    runsum_full = runsum_full and jf is not None
     app = cfg.JF_PHOTON_EV / 1000.0 * cfg.JF_ADU_PER_KEV
     hb = np.arange(*cfg.JF_HIST_BINS)
     sidx = None
+    seg_pos = None
+    subset_streams = jf is not None and not runsum_full and getattr(cfg, 'JF_STREAM_SUBSET', False)
+    jf_kwa = {'cversion': 0} if subset_streams else {}
     sums = {}
     n_local = 0
     n_zyla_missing = 0
@@ -242,7 +264,9 @@ def main(argv=None):
                         sums['seer_calib_dg2_above_median'] = sums.get('seer_calib_dg2_above_median', 0) + img
         # Jungfrau
         if jf is not None:
-            cal = jf.raw.calib(evt)
+            # with a segment subset the C++ v3 calib mis-shapes its gain mask (psana jungfrau.py
+            # comment); the python per-panel path (cversion=0) handles partial segments
+            cal = jf.raw.calib(evt, **jf_kwa)
             if cal is None:
                 d['jungfrau'] = {'line_sum': np.nan, 'total': np.nan}
             else:
@@ -251,7 +275,15 @@ def main(argv=None):
                     sums['jungfrau_n'] = sums.get('jungfrau_n', 0) + 1
                 if jroi is not None:
                     g = {}
-                    mods = jroi['module_subset']
+                    if seg_pos is None:
+                        try:
+                            segs = list(jf.raw._sorted_segment_inds)
+                        except Exception:
+                            segs = list(range(cal.shape[0]))
+                        seg_pos = {int(sg): i for i, sg in enumerate(segs)}
+                        if cal.shape[0] == 32:
+                            seg_pos = {i: i for i in range(32)}
+                    mods = [m for m in jroi['module_subset'] if m in seg_pos]
                     tot = 0.0
                     msum = []
                     ls = lph = lmx = lsat = 0.0
@@ -260,7 +292,7 @@ def main(argv=None):
                     com_n = com_d = 0.0
                     ax = 0 if jroi.get('dispersive_axis', 'cols') == 'rows' else 1
                     for m in mods:
-                        im = cal[m]
+                        im = cal[seg_pos[m]]
                         s = float(im.sum())
                         msum.append(s)
                         tot += s
@@ -291,7 +323,7 @@ def main(argv=None):
                              water_sum=wr if jroi.get('water') else np.nan,
                              elastic_sum=el if jroi.get('elastic') else np.nan, total=tot,
                              module_sums=np.array(msum), line_proj=np.concatenate(projs).astype(np.float32))
-                    sums['jungfrau_subset_calib'] = sums.get('jungfrau_subset_calib', 0) + cal[mods].astype(np.float32)
+                    sums['jungfrau_subset_calib'] = sums.get('jungfrau_subset_calib', 0) + cal[[seg_pos[m] for m in mods]].astype(np.float32)
                     d['jungfrau'] = g
                 else:
                     d['jungfrau'] = {'total': float(cal.sum()), 'line_sum': np.nan}
@@ -339,7 +371,7 @@ def main(argv=None):
             summ['Sums']['jungfrau_line_hist_edges'] = hb
         smd.save_summary(summ)
     smd.done()
-    if smd.summary:
+    if smd.summary and ds.unique_user_rank():
         print(f'seeded_smd: run {a.run} -> {fname}; events loop {t_evt:.1f} s on this rank '
               f'({n_local} events); total {time.time() - t_start:.1f} s; epics {ep_map}')
 

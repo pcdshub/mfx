@@ -66,7 +66,10 @@ def main(paths):
                 res[name] = summarize(rd2)
         out[str(p)] = res
         shutil.rmtree(tmp, ignore_errors=True)
-    print(json.dumps(out, indent=1, default=str))
+    for k, v in out.items():
+        print(k)
+        for kk, vv in v.items():
+            print("  ", kk, json.dumps(vv, default=str))
 
 
 if __name__ == '__main__':

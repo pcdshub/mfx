@@ -65,6 +65,11 @@ JF_ROI_TABLE = [
     #      line={m: [[r0, r1], [c0, c1]]}, bkg={m: ...}, water={m: ...}, elastic={m: ...},
     #      dispersive_axis='cols'),
 ]
+# Read only the xtc streams holding the subset modules (DataSource detectors=['jungfrau_<m>']).
+# Cuts IO (the producer is IO bound: ~32 MB/shot for the 16M), but psana's C++ calib (v3) fails on
+# partial segments and the python path (cversion=0) gave different sums on mfx102095027 r197
+# (no mask / common mode): OFF until validated against the full calib (P2 report).
+JF_STREAM_SUBSET = False
 RUNSUM_EVERY = 120                 # 1 event in 120 into the full calib run sum
 JF_PHOTON_EV = 6404.0              # Fe Ka1 (OPEN 4)
 JF_ADU_PER_KEV = 1.0               # psana2 jungfrau calib is in keV (ASSUMED; check at S8)
