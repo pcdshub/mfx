@@ -138,6 +138,25 @@ def estimate(requests: Sequence[float], values: Sequence[float],
     return Estimate(float(r[k] + delta * step), k, delta, True, '', n_valid)
 
 
+def first_offset(e_real: float, frozen_table=None, d3_model=None,
+                 d1: Optional[Sequence[Tuple[float, float]]] = None) -> Tuple[Optional[float], str]:
+    """Window centre offset for the first point of a scan (6.1): the frozen subscan map at E,
+    else the accepted D3 smooth model at E, else the D1 offset at the nearest D1 energy.
+    ``frozen_table``: [{e_real_eV, offset_eV}]; ``d3_model``: fits.smooth_map model;
+    ``d1``: [(e_real_eV, offset_eV)]. Returns (offset, source) or (None, '') when none exists
+    (x.xanes() and the seeded x.acceptance() then refuse)."""
+    if frozen_table:
+        from .fits import map_lookup
+        return map_lookup(frozen_table, e_real), 'frozen_map'
+    if d3_model:
+        from .fits import eval_map
+        return eval_map(d3_model, e_real), 'd3'
+    if d1:
+        e0, o0 = min(d1, key=lambda eo: abs(float(eo[0]) - e_real))
+        return float(o0), 'd1'
+    return None, ''
+
+
 # ---------------------------------------------------------------------------
 # settings and results
 

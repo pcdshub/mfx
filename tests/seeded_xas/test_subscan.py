@@ -324,3 +324,15 @@ def test_no_fit_peak_in_subscan_module():
     import inspect
     src = inspect.getsource(ss)
     assert 'fit_peak' not in src
+
+
+def test_first_offset_priority():
+    from mfx.seeded_xas import fits
+    table = [dict(e_real_eV=7085.0, offset_eV=2.5), dict(e_real_eV=7160.0, offset_eV=3.5)]
+    model = fits.smooth_map([7085, 7120, 7160], [2.0, 2.2, 2.4], max_deg=1)
+    d1 = [(7090.0, 2.9), (7122.0, 3.1), (7155.0, 3.3)]
+    assert ss.first_offset(7085.0, table, model, d1) == (2.5, 'frozen_map')
+    o, src = ss.first_offset(7085.0, None, model, d1)
+    assert src == 'd3' and o == pytest.approx(2.0, abs=0.05)
+    assert ss.first_offset(7085.0, None, None, d1) == (2.9, 'd1')
+    assert ss.first_offset(7085.0) == (None, '')

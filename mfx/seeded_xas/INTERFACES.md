@@ -141,6 +141,7 @@ record to `first_use.<path>` in the calibration JSON.
 window(e_sp, centre_offset, n=5, step=1.0) -> list[float]
 log_parabola(t_minus, t0, t_plus) -> (delta, ok, reason)
 estimate(requests, values, method='logparabola') -> Estimate(centre, k, delta, ok, flag, n_valid)
+first_offset(e_real, frozen_table=None, d3_model=None, d1=None) -> (offset | None, 'frozen_map'|'d3'|'d1'|'')
 @dataclass SubscanSettings(subscan_level=0, tput_mon='HXX', estimator='logparabola', seed_ctrl='coupled')
 @dataclass SubscanResult(requests, values, n_signal, n_norm, tries, k, delta, centre, offset, ok, flag,
     level, monitor, estimator, ami_centre, ami_seq, ami_age_s, t_start, t_end, holds, few_updates,
