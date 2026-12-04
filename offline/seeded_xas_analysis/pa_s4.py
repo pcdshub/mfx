@@ -141,6 +141,15 @@ def analyse(rd, n_boot: int = N_BOOT, seed: int = 0) -> Dict[str, Any]:
                inflection_dccm_eV=float(fit['inflection_eV']), edge_jump=fit.get('edge_jump'),
                decimation=dec, decimation_bias_eV=max(biases) if biases else None,
                harmonic_f=None, harmonic_note='not computed offline (no harmonic run on 12/4, D55)')
+    # PA-Q: live value (pending or accepted live entry of this shift) vs sd, limit 0.05 eV
+    live = ((rd.calib or {}).get('pending') or {}).get('dccm_offset') or {}
+    if not live:
+        blk = (rd.calib or {}).get('dccm') or {}
+        live = blk if blk.get('source') == 'live' else {}
+    lv = B.f(live.get('value', live.get('offset_eV')))
+    if when != 'end' and B.finite(lv):
+        res['pa_q'] = dict(live_eV=lv, sd_eV=offset, live_minus_sd_eV=lv - offset, limit_eV=0.05,
+                           verdict='pass' if abs(lv - offset) <= 0.05 else 'fail: re-issue before next consumer')
     if when == 'end':
         start = (rd.dccm_offset or {}).get('value_eV')
         res['offset_start_eV'] = start
@@ -174,9 +183,12 @@ def summary(res) -> str:
         dr = res.get('drift_eV')
         return 'S4e: DCCM offset end = %s eV +- %s, drift %s eV (record only, no fragment)' % (
             _fmt(res.get('offset_eV')), _fmt(res.get('sigma_eV'), 3), _fmt(dr))
+    q = res.get('pa_q')
+    qs = ('; PA-Q live %.3f, sd %.3f, diff %+.3f eV (%s)' % (q['live_eV'], q['sd_eV'], q['live_minus_sd_eV'],
+                                                         q['verdict'])) if q else ''
     return 'DCCM offset = 7111.2 eV minus the DCCM readback at the inflection = %s +- %s eV (%s)%s' % (
         _fmt(res.get('offset_eV')), _fmt(res.get('sigma_eV'), 3), res.get('verdict'),
-        ('; ' + '; '.join(res.get('fails') or [res.get('reason', '')])) if res.get('verdict') != 'pass' else '')
+        ('; ' + '; '.join(res.get('fails') or [res.get('reason', '')])) if res.get('verdict') != 'pass' else '') + qs
 
 
 def _fmt(v, nd=2):

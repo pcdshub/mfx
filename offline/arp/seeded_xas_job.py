@@ -53,9 +53,9 @@ def default_points_root(exp: str) -> Path:
 
 
 def _analysis_table():
-    from seeded_xas_analysis import pa_s4, pa_d4, pa_x1, pa_s7, pa_tt
+    from seeded_xas_analysis import pa_s4, pa_d4, pa_x1, pa_s7, pa_tt, pa_d3, pa_d1
     return {'PA-S4': pa_s4, 'PA-S4e': pa_s4, 'PA-D4': pa_d4, 'PA-D4S': pa_d4, 'PA-X1': pa_x1,
-            'PA-S7': pa_s7, 'PA-TT': pa_tt}
+            'PA-S7': pa_s7, 'PA-TT': pa_tt, 'PA-D3': pa_d3, 'PA-D1S': pa_d1, 'PA-D1': pa_d1}
 
 
 def pa_v(rd) -> Dict[str, Any]:
@@ -141,7 +141,8 @@ def run_job(exp: str, run: int, points_root=None, out_root=None, smd_path=None, 
     table = _analysis_table()
     if not rd.rows:
         lines.append('no points record: PA1 only (%s)' % ', '.join(rd.tags))
-    for name in rd.analyses or []:
+    order = sorted(rd.analyses or [], key=lambda n: 0 if n == 'PA-TT' else 1)   # PA-D3/PA-R read PA-TT
+    for name in order:
         mod = table.get(name)
         if mod is None:
             report['analyses'][name] = {'status': 'not built'}
@@ -151,8 +152,10 @@ def run_job(exp: str, run: int, points_root=None, out_root=None, smd_path=None, 
         try:
             t = time.perf_counter()
             kw = {'n_boot': n_boot} if name in ('PA-S4', 'PA-S4e', 'PA-TT') else {}
-            if name in ('PA-D4', 'PA-D4S', 'PA-X1'):
+            if name in ('PA-D4', 'PA-D4S', 'PA-X1', 'PA-D1', 'PA-D1S'):
                 kw['out_root'] = out_root
+            if name == 'PA-D3':
+                kw['analyses'] = report['analyses']
             res = mod.analyse(rd, **kw)
             res['elapsed_s'] = round(time.perf_counter() - t, 3)
             report['analyses'][name] = res
@@ -172,6 +175,19 @@ def run_job(exp: str, run: int, points_root=None, out_root=None, smd_path=None, 
             lines.append('%s: %s' % (name, mod.summary(res)))
         except Exception as ex:
             lines.append('%s: summary failed %r' % (name, ex))
+    if rd.kind == 'acceptance' and isinstance(report['analyses'].get('PA-TT'), dict):
+        try:
+            from seeded_xas_analysis import pa_d3
+            r = pa_d3.repeatability(rd, report['analyses']['PA-TT'], out_root)
+            if r is not None:
+                report['analyses']['PA-R'] = r
+                frags.append(pa_d3.repeatability_fragment(rd, r))
+                lines.append('PA-R: repeatability vs run %s: rms %.3f eV, max %.3f eV, drift %s eV/h -> %s '
+                             '(record only on 12/4)' % (r['runs'][0], r['rms_eV'], r['max_eV'],
+                                                       '%.3f' % r['drift_eV_per_h'] if r['drift_eV_per_h']
+                                                       is not None else 'n/a', r['verdict']))
+        except Exception as ex:
+            report['fails'].append('PA-R crashed: %r' % ex)
     if rd.kind == 's8_lag_test':
         fr = lags_fragment(rd)
         if fr:

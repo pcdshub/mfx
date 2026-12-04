@@ -303,3 +303,57 @@ def test_elog_post_default_is_dry_run():
     r = EL.post(EXP, 'text', step='S4', run=1, printer=msgs.append)
     assert r['dry_run'] and not r['posted'] and 'DRY RUN' in msgs[0]
     assert EL.counters([['a', 1]], post=False) is False
+
+
+# ------------------------------------------------------------------ PA-D3, PA-R, PA-D1
+
+def test_d3_subscan_map_fragment(tmp_path):
+    rep, out = job(tmp_path, 'xanes_full', sase='seeded', kind='d3_subscan_map')
+    assert rep['dispatch_key'] == 'd3_subscan_map'
+    a = rep['analyses']['PA-D3']
+    assert a['verdict'] == 'pass' and a['n_ok'] == 51
+    assert abs(a['fixed_fwhm_eV'] - 2.3548 * 0.6) < 0.15          # synthetic seeded line sigma 0.6 eV
+    assert a['smooth_model']['deg'] in (1, 2, 3)
+    fr = json.loads(FR.fragment_path(out, SID, 101, 'subscan_map').read_text())
+    _, calib = IO.p1()
+    assert calib.validate_entry(fr, SID) == []
+    assert len(fr['d3']) == 51 and fr['usable_band'][0]['lo_eV'] is not None
+
+
+def test_repeatability_after_second_start_acceptance(tmp_path):
+    out = tmp_path / 'out'
+    job(tmp_path, 'acceptance_seeded_start', run=101, sase='seeded', out=out)
+    rep, _ = job(tmp_path, 'acceptance_seeded_start', run=102, sase='seeded', out=out)
+    r = rep['analyses']['PA-R']
+    assert r['n_common'] == 51 and r['rms_eV'] < 0.15 and r['runs'] == [101, 102]
+    fr = json.loads(FR.fragment_path(out, SID, 102, 'repeatability').read_text())
+    assert fr['map_mode_allowed'] is False and fr['verdict'] in ('pass', 'fail')
+
+
+def test_d1_sase_then_seeded(tmp_path):
+    out = tmp_path / 'out'
+    r1, _ = job(tmp_path, 'sase', run=101, out=out, kind='d1_sase')
+    a = r1['analyses']['PA-D1S']
+    assert a['live_unit_scale'] and all(d['ok'] and d['t_sase'] > 0 and d['gamma_M'] > 1 for d in a['d1'])
+    fr = json.loads(FR.fragment_path(out, SID, 101, 'd1_sase').read_text())
+    _, calib = IO.p1()
+    assert calib.validate_entry(fr, SID) == [] and calib.bounds('d1_sase', fr)[0] == []
+    r2, _ = job(tmp_path, 'acceptance_seeded_start', run=102, out=out, sase='seeded', kind='d1_seeded')
+    b = r2['analyses']['PA-D1']
+    assert all(d.get('ratio') is not None for d in b['d1'] if d.get('ok'))
+    low = any(d['ratio'] < 1.5 for d in b['d1'] if d.get('ok'))
+    assert (b['verdict'] == 'fail') == low
+    assert ('call ACR' in ' '.join(b['flags'])) == low
+
+
+def test_s4_pa_q_against_live_value(tmp_path, calib_record):
+    sid, latest, root = calib_record
+    c, _ = copy_record('s4_dccm_foil_end', root, shift_id=sid, when='start')
+    smd = tmp_path / 'smd.h5'
+    p4synth.make(c, smd)
+    rep = J.run_job(EXP, 101, points_root=root, out_root=tmp_path / 'out', smd_path=smd, n_boot=40, **QUIET)
+    a = rep['analyses']['PA-S4']
+    q = a['pa_q']
+    assert q['limit_eV'] == 0.05 and abs(q['live_minus_sd_eV'] - (q['live_eV'] - a['offset_eV'])) < 1e-12
+    assert 'PA-Q live' in rep['summary']
+    assert rep['pa_v']['n_used'] == 0
