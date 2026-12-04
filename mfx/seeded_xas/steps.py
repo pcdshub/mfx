@@ -74,6 +74,7 @@ class StepResult:
     values: Dict[str, Any] = field(default_factory=dict)
     flags: List[str] = field(default_factory=list)
     text: str = ''
+    posted: bool = False            # True when the step already printed/posted its line
 
     def __repr__(self):
         return f"StepResult({self.name}: {self.text})"
@@ -166,7 +167,7 @@ def _done(s: Session, name: str, passed: Optional[bool], text: str, run=None, va
     except Exception as e:
         s.print(f"WARNING step registry: {e!r}")
     s.dev.post(line, tag=tag or name, run=run if isinstance(run, int) else None)
-    return StepResult(name, passed, run, dict(values or {}), list(flags or []), line)
+    return StepResult(name, passed, run, dict(values or {}), list(flags or []), line, posted=True)
 
 
 def _jsonable(v) -> bool:
@@ -533,7 +534,7 @@ def subscan_mode(s: Session, level, reason) -> StepResult:
         txt = f"DONE SUBSCAN LEVEL {old} -> {level}: {reason}"
     s.dev.post(txt, tag='subscan')
     s.ami('subscan_mode')
-    return StepResult('subscan_mode', None, text=txt)
+    return StepResult('subscan_mode', None, text=txt, posted=True)
 
 
 def map_mode(s: Session, on, reason='', force=False) -> StepResult:
@@ -581,7 +582,7 @@ def beam_mode(s: Session, mode, retune=False, keep=False, force=False, reason=''
     txt = f"DONE beam mode {old} -> {mode}, subscan level {st.subscan_mode}" + \
         (f"; {'; '.join(flags)}" if flags else '')
     s.dev.post(txt, tag='beam_mode')
-    return StepResult('beam_mode', None, flags=flags, text=txt)
+    return StepResult('beam_mode', None, flags=flags, text=txt, posted=True)
 
 
 def set_sample(s: Session, name) -> StepResult:
