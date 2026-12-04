@@ -824,7 +824,10 @@ class SimTFS:
                     raise RuntimeError(f"pulse picker not CLOSED before moving TFS:{int(n):02d}: "
                                        f"{w.pp.position}")
                 self._move_lens(lens, state)
-                self._wait_blade11_out()
+                if not self._wait_blade11_out():
+                    # D78: attenuator readback not back to 1 in 10 s: picker stays closed
+                    raise RuntimeError(f"attenuator blade 11 still in 10 s after moving TFS:{int(n):02d}: "
+                                       f"pulse picker left CLOSED; reset from the TFS/attenuator screen")
                 if w.att.T != saved_T:
                     w.att(saved_T, source='code')
                 if saved_pp == 'OPEN':
@@ -860,10 +863,10 @@ class SimTFS:
             lens.y += 0.001
             return dict(block='pp' if pp_only else 'pp+att', moved=True, note='')
         finally:
-            self._wait_blade11_out()
+            clear = self._wait_blade11_out()
             if w.att.T != att_prev:
                 w.att(att_prev, source='code')
-            if pp_prev == 'OPEN':
+            if pp_prev == 'OPEN' and clear:
                 w.pp.open()
 
 

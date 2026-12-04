@@ -251,7 +251,6 @@ class ScanPlan:
     approach_first: bool = True
     xrt_check: bool = True
     sentinels: Tuple[float, ...] = SENTINEL_EV
-    repeat_window_edge: bool = False
     point_hook: Optional[Callable] = None
     lens_hook: Optional[Callable] = None
     sidecar_extra: Dict[str, Any] = field(default_factory=dict)
@@ -279,6 +278,24 @@ class ScanPlan:
 
 def xanes_points(dwell_s: float = DWELL_S, subscan: bool = True) -> List[PointSpec]:
     return [PointSpec(e_real=e, dwell_s=dwell_s, subscan=subscan) for e in xanes_grid()]
+
+
+def multi_window_points(windows: Sequence[Sequence[float]], dwell_s: float = DWELL_S,
+                        repeat_edge: bool = True,
+                        lenses: Optional[Dict[int, Tuple[int, ...]]] = None) -> List[PointSpec]:
+    """Points for a plan over several K windows (12/6, 02 1.1): ``windows[n]`` lists the
+    real energies of window n (a k-spaced grid passed as a list). ``repeat_edge`` repeats
+    the last energy of window n as the first point of window n+1 (AMI P7). ``lenses``
+    maps a window index to the lens set put in before its first point."""
+    pts: List[PointSpec] = []
+    for n, energies in enumerate(windows):
+        es = [float(e) for e in energies]
+        if n > 0 and repeat_edge and pts:
+            es = [pts[-1].e_real] + es
+        for j, e in enumerate(es):
+            lens = (lenses or {}).get(n) if j == 0 and n > 0 else None
+            pts.append(PointSpec(e_real=e, dwell_s=dwell_s, k_window=n, lens=lens))
+    return pts
 
 
 # ---------------------------------------------------------------------------
@@ -625,13 +642,26 @@ class ScanResult:
     warnings: List[str] = field(default_factory=list)
 
     def summary(self) -> str:
-        okf = (sum(1 for s in self.subscans if s.ok and s.kind != 'sentinel') /
-               max(1, sum(1 for s in self.subscans if s.kind != 'sentinel')))
+        """One eLog line per scan (6.7): points, ok fraction, retries, flags by kind, offset
+        range, median |centre - window centre|, s per point."""
+        subs = [s for s in self.subscans if s.kind != 'sentinel']
         spp = f"{self.s_per_point_median:.1f}" if self.s_per_point_median else '?'
         fl = ', '.join(f"{k} {v}" for k, v in sorted(self.flags.items())) or 'none'
-        return (f"{self.kind} {self.scan_id} run {self.label}: {self.status}, "
-                f"{self.n_done}/{self.n_points} points, subscans ok {okf:.0%}, retries "
-                f"{self.retries}, flags {fl}, {spp} s/point")
+        txt = (f"{self.kind} {self.scan_id} run {self.label}: {self.status}, "
+               f"{self.n_done}/{self.n_points} points")
+        if subs:
+            okf = sum(1 for s in subs if s.ok) / len(subs)
+            offs = [s.offset for s in subs if s.offset == s.offset]
+            dc = [abs(s.offset - s.window_centre_offset) for s in subs
+                  if s.offset == s.offset and s.window_centre_offset == s.window_centre_offset]
+            txt += (f", subscans ok {okf:.0%}, retries {self.retries}, flags {fl}")
+            if offs:
+                txt += f", offset {min(offs):+.2f}..{max(offs):+.2f} eV"
+            if dc:
+                txt += f", median |centre - window centre| {statistics.median(dc):.2f} eV"
+        elif self.flags:
+            txt += f", flags {fl}"
+        return txt + f", {spp} s/point"
 
 
 # ---------------------------------------------------------------------------
@@ -850,7 +880,15 @@ class ScanEngine:
         d, p, clk = self.devices, self.profile, self.clock
         res = ScanResult(kind=plan.kind, n_points=len(plan.points))
         res.scan_id = self._scan_id(plan)
-        res.estimate = estimate_time(plan)
+        k_needed = None
+        if plan.k_windows:
+            cur = d.get(p.k_pv)
+            try:
+                same = abs(float(cur) - plan.k_windows[0].k_req_eV) < p.k_same_eV
+            except (TypeError, ValueError):
+                same = False
+            k_needed = not (same and self.kreq.reached_from_below is not None) and not plan.k_manual
+        res.estimate = estimate_time(plan, k_needed=k_needed)
         self.print(f"{plan.kind} {res.scan_id}: {res.estimate['text']}")
         self._precheck_locks(plan)
         self.plan = plan

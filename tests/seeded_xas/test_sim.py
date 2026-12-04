@@ -315,3 +315,11 @@ def test_elog_and_seer_motor():
     assert w.get('MFX:USR:MMS:08.RBV') == 2.0
     with pytest.raises(sm.SimError):
         w.put('MFX:HRA:MMS:02', 1.0)
+
+
+def test_blade11_stuck_leaves_picker_closed():
+    w = sm.SimWorld('blade11_stuck', dccm='IN')
+    with pytest.raises(RuntimeError) as e:
+        w.tfs.align_lenses((4,))
+    assert 'pulse picker left CLOSED' in str(e.value)
+    assert w.pp.position == 'CLOSED'

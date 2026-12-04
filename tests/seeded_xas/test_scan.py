@@ -502,3 +502,20 @@ def test_unwritable_results_folder_falls_back_and_ends_daq(tmp_path, monkeypatch
     assert res.status == 'complete' and str(home) in res.points_csv
     assert any('not writable' in w for w in res.warnings)
     assert dev.world.daq.getState() == 'configured'
+
+
+def test_multi_window_points_repeat_edge():
+    pts = sc.multi_window_points([[7100.0, 7120.0], [7160.0, 7180.0]], lenses={1: (4, 6)})
+    assert [p.e_real for p in pts] == [7100.0, 7120.0, 7120.0, 7160.0, 7180.0]
+    assert [p.k_window for p in pts] == [0, 0, 1, 1, 1]
+    assert pts[2].lens == (4, 6) and all(p.lens is None for i, p in enumerate(pts) if i != 2)
+
+
+def test_summary_line_fields(tmp_path):
+    dev = sim()
+    plan = xanes_plan(dev)
+    plan.points = plan.points[:5]
+    res = engine(dev, tmp_path).run_scan(plan)
+    s = res.summary()
+    for part in ('5/5 points', 'subscans ok', 'retries', 'flags', 'offset', 'median |centre', 's/point'):
+        assert part in s

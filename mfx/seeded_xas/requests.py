@@ -339,6 +339,11 @@ class KRequest:
 
         def run():
             import _thread
+            try:
+                import epics
+                epics.ca.use_initial_context()      # CA reads from this thread
+            except Exception:
+                pass
             while not stop.wait(0.1):
                 try:
                     watch.poll()

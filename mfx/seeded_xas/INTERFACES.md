@@ -61,7 +61,7 @@ class Devices:
     .get(pv, default=None, timeout=1.0, as_string=False)
     .put(pv, value, wait=True, timeout=2.0)          # SET1/2/3 only via requests.py; REF1/REF2,
                                                      # raw DCCM PVs, MFX:HRA:MMS never
-    .connected(pv, timeout=None) -> bool
+    .connected(pv, timeout=None) -> bool ; .check_connections(pvs, timeout=None) -> [unconnected]
     .ca_rate(pv, seconds=5.0) -> updates/s
     .mean_reader(signal_pv, norm_pv='default') -> reader with .read(seconds) -> dict(
          signal, norm, ratio, n_signal, n_norm, ok, reason, few_updates, t_start, t_end)
@@ -166,6 +166,7 @@ POINTS_SCHEMA='points-1.0' ; POINTS_COLUMNS ; ROW_KINDS ; SIDECAR_KEYS ; KIND_BY
 XANES_SEGMENTS ; XANES_N_POINTS=51 ; DWELL_S=3.0 ; XANES_K_CENTER_EV=7122.0 ; K_WINDOW_HALF_EV=40.0
 K_APPROACH_EV=5.0 ; DCCM_APPROACH_EV=2.0 ; SENTINEL_EV ; SENTINEL_MISS_EV=0.2 ; PLAN_S_PER_POINT
 segments_grid(segments) ; xanes_grid() ; xanes_points(dwell_s=3.0, subscan=True)
+multi_window_points(windows, dwell_s=3.0, repeat_edge=True, lenses=None) -> [PointSpec]   # 12/6
 place_k(k_offset_real, centre_target=7122.0, acr_list=None) -> (K_req, c_K)
 check_k_window(energies, centre_eV, half_eV=40.0) -> [energies outside]
 point_mode(plan, spec=None) ; estimate_time(plan, k_needed=None) -> dict(n_points, s_per_point,
@@ -179,7 +180,7 @@ point_mode(plan, spec=None) ; estimate_time(plan, k_needed=None) -> dict(n_point
     vernier_follow_offset=None, map_fn=None, o_first=None, estimator='logparabola', tput_mon='HXX',
     i0_mon='DG2', settings={}, constants_used={}, forced=False, k_manual=False, k_manual_ask=None,
     k_override=None, normalization_option=None, require_dccm_in=True, approach_first=True,
-    xrt_check=True, sentinels=SENTINEL_EV, repeat_window_edge=False, point_hook=None,
+    xrt_check=True, sentinels=SENTINEL_EV, point_hook=None,
     lens_hook=None, sidecar_extra={}, label='')
 class ScanEngine(devices, shift_dir, shift_id, clock=None, code=None, print_fn=print, kreq=None):
     .run_scan(plan) -> ScanResult           # PlanError / InterlockError before any write

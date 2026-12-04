@@ -435,6 +435,10 @@ class Devices:
         self._log(pv, value, 'put')
         self.ca.put(pv, value, wait=wait, timeout=timeout)
 
+    def check_connections(self, pvs, timeout: Optional[float] = None) -> List[str]:
+        """Names of the PVs that do not connect within ``timeout`` (2 s default, 10 item 9)."""
+        return [pv for pv in pvs if pv and not self.connected(pv, timeout=timeout)]
+
     def ca_rate(self, pv: str, seconds: float = 5.0) -> float:
         """CA monitor updates per second of ``pv`` over ``seconds``."""
         if self.world is not None:

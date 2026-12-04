@@ -95,6 +95,8 @@ class DCCMProfile:
     dccm_done: str = 'SP1L0:DCCM:CTC:CRYS:01:Done_RBV'
     dccm_plc_state: str = 'SP1L0:DCCM:CTC:CRYS:01:State_RBV'
     dccm_error: str = 'SP1L0:DCCM:CTC:CRYS:01:Error_RBV'
+    dccm_cmd_move: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdMoveEnergy'   # PLC handshake, through dccm.energy only
+    dccm_cmd_reset: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdReset'       # PLC handshake, through dccm.energy only
     dccm_coupled_rbv: str = 'SP1L0:DCCM:CTC:Coupled_RBV'  # to confirm
     dccm_angle_offset_pvs: Tuple[str, str] = ('SP1L0:DCCM:CTC:CRYS:01:AngleOffset',
                                               'SP1L0:DCCM:CTC:CRYS:02:AngleOffset')  # read only (D18)
@@ -154,6 +156,8 @@ class XRTProfile:
     xrt_npx: int = 2048
     xrt_max_pv: str = 'XRT:ZYLA:CAM:01:Stats1:MaxValue_RBV'      # to confirm
     xrt_total_pv: str = 'XRT:ZYLA:CAM:01:Stats1:Total_RBV'
+    xrt_acquire_pv: str = 'XRT:ZYLA:CAM:01:Acquire'                # read only (left acquiring)
+    xrt_image_pv: str = 'XRT:ZYLA:CAM:01:IMAGE1:ArrayData'
     xrt_full_scale_adu: int = 65535
     # gain PV name to confirm
     xrt_exposure_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
@@ -270,6 +274,7 @@ class Geometry:
 class Machine:
     vernier_limit_pv: str = 'SIOC:SYS0:ML01:CALC034'      # MeV, read in x.status
     scan_range_pv: str = 'SIOC:SYS0:ML01:AO151'           # %, read in x.status
+    deadband_pv_pattern: str = 'USEG:UNDH:{seg}:DeadbandHgEnc'   # read in ut.read_deadband
 
 
 _SECTIONS = ('identity', 'requests', 'dccm', 'monitors', 'xrt', 'optics', 'detection',
