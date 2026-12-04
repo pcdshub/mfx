@@ -10,7 +10,9 @@
 # Inside the job: the P2 producer (seeded_smd.py, MPI) unless --no-producer, then the P4 driver
 # seeded_xas_job.py. --post is the ONLY switch that posts to the eLog; default is a dry run.
 set -u
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# sbatch runs a spooled copy of this script: the real location comes from SEEDED_XAS_ARP_DIR
+HERE="${SEEDED_XAS_ARP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+export SEEDED_XAS_ARP_DIR="$HERE"
 OFFLINE="$(dirname "$HERE")"
 EXP="${EXPERIMENT:-mfx102094727}"
 RUN="${RUN_NUM:-}"
@@ -43,7 +45,7 @@ if [ "$LOCAL" = 0 ] && [ -z "${SLURM_JOB_ID:-}" ]; then
     mkdir -p "$LOG"
     exec sbatch --wait --account="lcls:$EXP" --partition="$QUEUE" --nodes=1 --ntasks="$CORES" \
         --time="$TLIM" --job-name="sxas_r$RUN" --output="$LOG/run$(printf %04d "$RUN")_%j.out" \
-        --export=ALL,EXPERIMENT="$EXP",RUN_NUM="$RUN" "$0" --local ${ALL_ARGS[@]+"${ALL_ARGS[@]}"}
+        --export=ALL,EXPERIMENT="$EXP",RUN_NUM="$RUN",SEEDED_XAS_ARP_DIR="$HERE" "$HERE/run_job.sh" --local ${ALL_ARGS[@]+"${ALL_ARGS[@]}"}
 fi
 
 source /sdf/group/lcls/ds/ana/sw/conda2/manage/bin/psconda.sh >/dev/null 2>&1 || true
