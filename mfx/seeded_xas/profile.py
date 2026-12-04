@@ -1,0 +1,439 @@
+"""
+Hutch profile: every PV, device name, z position and hutch-specific number
+the seeded XAS series touches (02 section 3; PV table 3.10).
+
+``HutchProfile`` is a frozen dataclass tree; ``MFX_PROFILE`` is the December
+2026 MFX instance. Another hutch writes its own instance and changes nothing
+else (D2, D38). Shift values (offsets, maps) never live here.
+
+Fields marked "to confirm" are ``None`` until Tier 1 (05 section 5) fills them;
+``validate(step)`` lists the ``None`` fields a step needs, and the step refuses
+naming them.
+
+Section attributes are reachable flat as well: ``MFX_PROFILE.vernier_pv`` is
+``MFX_PROFILE.requests.vernier_pv``. Edit with ``with_changes(**fields)``
+(flat names allowed), which returns a new profile.
+
+Pure module: no EPICS, no ophyd. Python 3.9 compatible.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+# ---------------------------------------------------------------------------
+# 3.1 identity, storage, DAQ, eLog
+
+
+@dataclass(frozen=True)
+class Identity:
+    profile_id: str = 'mfx_2026-12'                       # ASSUMED
+    hutch: str = 'MFX'                                    # DECIDED
+    experiment: str = 'mfx102094727'                      # DECIDED (D73)
+    results_root: str = '/sdf/data/lcls/ds/mfx/{experiment}/results'
+    home_fallback: str = '~/shift_{shift_id}'             # ASSUMED; flagged red in x.status()
+    daq_type: str = 'lcls2'
+    daq_station: int = 0
+    elog_tag: str = 'seeded_xas'                          # ASSUMED; step tag appended
+    rep_rate_hz: float = 120.0                            # ASSUMED (confirm with ACR)
+    # Lead override 4: fixed-name mirror of the AMI constants JSON, readable
+    # from mfx-control and the AMI worker nodes. None until such a path is
+    # confirmed (candidate /cds/home/opr/mfxopr/seeded_xas/ami_constants_current.json).
+    ami_constants_mirror: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# 3.2 energy requests
+
+
+@dataclass(frozen=True)
+class Requests:
+    vernier_pv: str = 'MFX:USER:MCC:EPHOT:SET1'           # DECIDED (D8)
+    k_pv: str = 'MFX:USER:MCC:EPHOT:SET2'                 # DECIDED (D8)
+    k_done_pv: str = 'SIOC:SYS0:ML07:AO805'               # DECIDED (D8)
+    k_done_value: int = 1
+    # does not exist as of 2026-12-03 (OPEN 2); name ASSUMED; never guess another
+    seed_pv: str = 'MFX:USER:MCC:EPHOT:SET3'
+    vernier_rbv_pv: Optional[str] = None                  # N1: no readback PV known
+    seed_rbv_pv: Optional[str] = None                     # N1
+    ref_pvs_never_write: Tuple[str, ...] = ('MFX:USER:MCC:EPHOT:REF1',
+                                            'MFX:USER:MCC:EPHOT:REF2')
+    # (lo, hi, step, K max), requested eV; ACR confirms at shift start
+    acr_list_request: Tuple[float, float, float, float] = (7040.0, 7200.0, 0.5, 7200.0)
+    k_ack_s: float = 20.0                                 # request_k K_START_S
+    k_alert_s: float = 60.0                               # 7.8 watchdog
+    k_same_eV: float = 0.05                               # request_k K_SAME_EV
+    # positioner request_k drives (7.8): BeamEnergyRequestACRWait(name, prefix, ...)
+    k_positioner_name: str = 'seeded_xas_k'
+    k_positioner_prefix: str = 'MFX'
+    k_positioner_ack_suffix: str = 'AO805'
+    k_positioner_pv_index: int = 2
+
+
+# ---------------------------------------------------------------------------
+# 3.3 DCCM (SP1L0, FEE, z = 737.3 m)
+
+
+@dataclass(frozen=True)
+class DCCMProfile:
+    dccm_prefix: str = 'SP1L0:DCCM'
+    dccm_class: str = 'mfx.dccm.DCCM'                     # never pcdsdevices.dccm.DCCM (D47)
+    dccm_hutch: str = 'MFX'
+    dccm_state_rbv: str = 'SP1L0:DCCM:MMS:STATE:GET_RBV'  # IN/OUT strings to confirm (Tier 1)
+    dccm_state_cmd: str = 'SP1L0:DCCM:MMS:STATE'          # written only through dccm.insert()/remove()
+    dccm_state_in: str = 'IN'
+    dccm_state_out: str = 'OUT'
+    dccm_energy_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:EstEnergy_RBV'    # keV
+    dccm_energy2_rbv: str = 'SP1L0:DCCM:CTC:CRYS:02:EstEnergy_RBV'   # keV
+    dccm_cmd: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV'       # written only through dccm.energy.move
+    dccm_cmd_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV_RBV'  # name to confirm (cainfo)
+    dccm_done: str = 'SP1L0:DCCM:CTC:CRYS:01:Done_RBV'
+    dccm_plc_state: str = 'SP1L0:DCCM:CTC:CRYS:01:State_RBV'
+    dccm_error: str = 'SP1L0:DCCM:CTC:CRYS:01:Error_RBV'
+    dccm_coupled_rbv: str = 'SP1L0:DCCM:CTC:Coupled_RBV'  # to confirm
+    dccm_angle_offset_pvs: Tuple[str, str] = ('SP1L0:DCCM:CTC:CRYS:01:AngleOffset',
+                                              'SP1L0:DCCM:CTC:CRYS:02:AngleOffset')  # read only (D18)
+    dccm_th_pvs: Tuple[str, str] = ('SP1L0:DCCM:MMS:TH1', 'SP1L0:DCCM:MMS:TH2')     # .OFF/.RBV read only
+    dccm_energy_delta_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:EstEnergyDelta_RBV'        # to confirm
+    dccm_crystal: str = 'Si(111)'
+    dccm_insert_timeout_s: float = 60.0                   # ASSUMED; also removal timeout
+    dccm_move_timeout_s: float = 30.0                     # ASSUMED (N2), passed as timeout=
+    dccm_class_timeout_s: float = 300.0                   # mfx.dccm DEFAULT_MOVE_TIMEOUT (D47)
+    dccm_settle_tol_eV: float = 0.05
+    dccm_settle_max_s: float = 2.0
+    dccm_offset_alarm_eV: float = 5.0
+
+
+# ---------------------------------------------------------------------------
+# 3.4 monitors
+
+
+@dataclass(frozen=True)
+class Monitors:
+    throughput_monitors: Dict[str, str] = field(default_factory=lambda: {
+        'HXX': 'HXX:DG1:BMMON:SUM',
+        'DG1': 'MFX:DG1:BMMON:SUM',      # DG1 PV ASSUMED (D24)
+        'DG2': 'MFX:DG2:BMMON:SUM'})
+    throughput_default: str = 'HXX'                       # DECIDED (D23)
+    throughput_fallback: str = 'DG1'                      # ASSUMED (level 1)
+    gas_detector_pv: str = 'GDET:FEE1:241:ENRC'
+    gd_min_mJ: float = 0.02
+    normalization_monitors: Tuple[str, ...] = ('DG1', 'DG2')
+    i0_default: str = 'DG2'                               # ASSUMED (D51)
+    bld_names: Dict[str, str] = field(default_factory=lambda: {
+        'HXX': 'HxxDg1BmMon', 'DG1': 'MfxDg1BmMon', 'DG2': 'MfxDg2BmMon'})
+    # to confirm with cainfo (Tier 1)
+    wave8_xy_pvs: Dict[str, Tuple[str, str]] = field(default_factory=lambda: {
+        'HXX': ('HXX:DG1:BMMON:XPOS', 'HXX:DG1:BMMON:YPOS'),
+        'DG1': ('MFX:DG1:BMMON:XPOS', 'MFX:DG1:BMMON:YPOS'),
+        'DG2': ('MFX:DG2:BMMON:XPOS', 'MFX:DG2:BMMON:YPOS')})
+    monitor_z_m: Dict[str, float] = field(default_factory=lambda: {
+        'HXX': 810.332, 'DG1': 1019.59, 'DG2': 1021.54})
+    never_use: str = 'MFX:DG1:W8:01'                      # DECIDED (D24): never "DG1"
+    ca_min_updates_per_s: float = 5.0                     # OPEN 6
+    ca_min_updates_per_read: int = 2                      # fewer updates in a read -> flagged
+
+
+# ---------------------------------------------------------------------------
+# 3.5 XRT spectrometer (STEP:XRT1, z = 805.8 m)
+
+
+@dataclass(frozen=True)
+class XRTProfile:
+    xrt_class: str = 'mfx.xrt_spec.XRTspec'
+    xrt_motors: Dict[str, str] = field(default_factory=lambda: {
+        'y': 'STEP:XRT1:441', 'th': 'STEP:XRT1:442', 'tth': 'STEP:XRT1:443',
+        'cam_dist': 'STEP:XRT1:444', 'camy': 'STEP:XRT1:447'})
+    xrt_crystal: str = 'Si(400)'
+    xrt_camera: str = 'XRT:ZYLA:CAM:01'
+    xrt_npx: int = 2048
+    xrt_max_pv: str = 'XRT:ZYLA:CAM:01:Stats1:MaxValue_RBV'      # to confirm
+    xrt_total_pv: str = 'XRT:ZYLA:CAM:01:Stats1:Total_RBV'
+    xrt_full_scale_adu: int = 65535
+    # gain PV name to confirm
+    xrt_exposure_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
+        'exposure_s': 'XRT:ZYLA:CAM:01:AcquireTime_RBV', 'gain': None})
+    xrt_filter_pv: str = 'XRT:HXS:FILTER'                 # N3 (filter wheel = XRT arm)
+    xrt_filter_motor: str = 'STEP:XRT1:446'
+    xrt_fe_foil_position: Optional[str] = None            # to confirm (Tier 1)
+    xrt_foil_out_position: Optional[str] = None           # to confirm (Tier 1)
+    xrt_foil_location: str = 'branch'                     # DECIDED (D72); record only
+    xrt_park_eV: float = 7122.5                           # ASSUMED
+    xrt_crystal_offset_deg: float = -1.3                  # starting guess only (D5)
+    xrt_window_eV: Tuple[float, float] = (7085.0, 7160.0)  # DECIDED (D29)
+    xrt_sevr_pv: str = 'XRT:HXS:TRNS.SEVR'
+
+
+# ---------------------------------------------------------------------------
+# 3.6 transfocator, attenuators, pulse picker, cameras
+
+# scenario B, TFS 04,05,06, no prefocus: (energy_eV, stage_mm), lens_plan_tracks.csv
+_TRACK_B = ((7050, 258.97), (7055, 252.74), (7060, 246.51), (7065, 240.27),
+            (7070, 234.03), (7075, 227.78), (7080, 221.53), (7085, 215.27),
+            (7090, 209.01), (7095, 202.74), (7100, 196.47), (7105, 190.20),
+            (7110, 183.92), (7115, 177.63), (7120, 171.35), (7125, 165.05),
+            (7130, 158.75), (7135, 152.45), (7140, 146.14), (7145, 139.83),
+            (7150, 133.51), (7160, 120.87))
+
+
+@dataclass(frozen=True)
+class Optics:
+    tfs_object: str = 'tfs'
+    tfs_lens_pvs: Tuple[str, ...] = tuple(f'MFX:LENS:TFS:{n:02d}' for n in range(2, 11))
+    tfs_stage_pv: str = 'MFX:TFS:MMS:21'
+    tfs_prefocus_pv: str = 'MFX:DIA:XFLS'
+    tfs_interlock_pv: str = 'MFX:LENS:BEAM'
+    tfs_radius_pv: str = 'MFX:LENS:BEAM:TFS_RADIUS'       # to confirm
+    tfs_lenses_xanes: Tuple[int, ...] = (4, 5, 6)         # DECIDED (D28)
+    tfs_track_csv: str = 'reference/lens_plan_tracks.csv'  # scenario B
+    tfs_track: Tuple[Tuple[float, float], ...] = _TRACK_B
+    tfs_model_t: float = 0.196
+    att_mfx: str = 'att'                                  # happi mfx_attenuator
+    att_mfx_rdes_pv: str = 'MFX:ATT:COM:R_DES'            # requested transmission (S3 watch)
+    att_blade11_pv: str = 'MFX:ATT:11'                    # TFS PLC interlock blade
+    att_mfx_open_min: float = 0.99                        # ASSUMED
+    att_mfx_move_timeout_s: float = 30.0                  # ASSUMED
+    att_blade11_clear_s: float = 10.0                     # D78: wait for T back to 1 after a lens move
+    att_at2l0: str = 'at2l0'                              # read only, never written (D58)
+    att_at2l0_trans_pv: Optional[str] = None              # to confirm
+    att_mfx_trans_pv: Optional[str] = None                # to confirm; att.position until named
+    pulse_picker: str = 'mfx_pulsepicker'
+    # IP inline camera 'Inline_Alvium' (D73): PV None until the online agents
+    # confirm it (MFX:GIGE:LBL:01 is a candidate to check, not a default)
+    yag_cams: Dict[str, Optional[str]] = field(default_factory=lambda: {
+        'DG1': 'MFX:GIGE:DG1:YAG', 'DG2': 'MFX:GIGE:DG2:YAG', 'IP': None})
+    yag_cam_names: Dict[str, str] = field(default_factory=lambda: {'IP': 'Inline_Alvium'})
+    yag_um_per_px: Dict[str, Optional[float]] = field(default_factory=lambda: {
+        'DG1': None, 'DG2': None, 'IP': None})
+    # areaDetector names, to confirm (Tier 1); read only
+    yag_exposure_pvs: Dict[str, Dict[str, Optional[str]]] = field(default_factory=lambda: {
+        'DG1': {'exposure_s': 'MFX:GIGE:DG1:YAG:AcquireTime_RBV', 'gain': 'MFX:GIGE:DG1:YAG:Gain_RBV'},
+        'DG2': {'exposure_s': 'MFX:GIGE:DG2:YAG:AcquireTime_RBV', 'gain': 'MFX:GIGE:DG2:YAG:Gain_RBV'},
+        'IP': {'exposure_s': None, 'gain': None}})
+    color_mode_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
+        'IP': None, 'DG2': 'MFX:GIGE:DG2:YAG:ColorMode_RBV'})
+    ip_target_pv: Optional[str] = None                    # IP foil in/out is an operator action
+
+
+# ---------------------------------------------------------------------------
+# 3.7 detection
+
+
+@dataclass(frozen=True)
+class Detection:
+    jungfrau_alias: Optional[str] = None                  # AMI Q1, to confirm
+    rowland: Dict[str, Any] = field(default_factory=lambda: {
+        'crystal': 'LiNbO3 (2 3 -4)', 'radius_mm': 200, 'line': 'Fe Ka1',  # line OPEN 4
+        'bragg_deg': 80.7})
+    # von Hamos crystal-6 motors (D73); PVs from Tier 1; {} warns
+    rowland_motors: Dict[str, str] = field(default_factory=dict)
+    seer: Dict[str, Any] = field(default_factory=lambda: {
+        'crystal': 'Ge(620)', 'radius_mm': 250, 'd_A': 0.8946, 'bragg_deg_7122': 76.6})
+    seer_detector: Dict[str, Any] = field(default_factory=lambda: {
+        'name': 'epix100', 'daq_alias': None, 'roi_px': (100, 620), 'rotation_deg': -1.6})
+    seer_parker: Dict[str, str] = field(default_factory=lambda: {
+        'z': 'MFX:USR:MMS:08', 'y': 'MFX:USR:MMS:09'})    # axis label of :08 to confirm
+    seer_kapton_flag_pv: Optional[str] = None             # shutter 4; PV to confirm (N11)
+    seer_crystal_motors: Tuple[str, ...] = ()             # OPEN 11; never moved
+
+
+# ---------------------------------------------------------------------------
+# 3.8 AMI-II exports (PvExport, served by AMI; names from P3, N9)
+
+
+@dataclass(frozen=True)
+class AmiExports:
+    ami_subscan_center_pv: Optional[str] = None
+    ami_subscan_seq_pv: Optional[str] = None
+    ami_subscan_dccm_pv: Optional[str] = None
+    ami_subscan_ok_pv: Optional[str] = None
+    ami_stale_s: float = 10.0                             # ASSUMED
+    ami_transport: str = 'pva'                            # ASSUMED; 'ca' reads with pyepics
+
+
+# ---------------------------------------------------------------------------
+# 3.9 geometry; machine read-only PVs (3.10)
+
+
+@dataclass(frozen=True)
+class Geometry:
+    dccm_to_ip_m: Optional[float] = None                  # to confirm
+    ip_z_m: Optional[float] = None                        # to confirm
+
+
+@dataclass(frozen=True)
+class Machine:
+    vernier_limit_pv: str = 'SIOC:SYS0:ML01:CALC034'      # MeV, read in x.status
+    scan_range_pv: str = 'SIOC:SYS0:ML01:AO151'           # %, read in x.status
+
+
+_SECTIONS = ('identity', 'requests', 'dccm', 'monitors', 'xrt', 'optics', 'detection',
+             'ami', 'geometry', 'machine')
+
+# fields each step needs (validate(step)); 'a.b[key]' names a dict entry
+STEP_REQUIREMENTS = {
+    'e1': ['xrt_fe_foil_position', 'xrt_foil_out_position'],
+    's4': ['xrt_fe_foil_position'],
+    's4e': ['xrt_fe_foil_position'],
+    's9': ['yag_cams[IP]'],
+    's1_ip': ['yag_cams[IP]'],
+    's1_check_ip': ['yag_cams[IP]'],
+    'subscan_level2': ['ami_subscan_center_pv', 'ami_subscan_seq_pv',
+                       'ami_subscan_dccm_pv', 'ami_subscan_ok_pv'],
+    's2_um': ['dccm_to_ip_m', 'yag_um_per_px[DG2]'],
+    'rowland': ['rowland_motors'],
+    'seer_kapton': ['seer_kapton_flag_pv'],
+}
+
+
+@dataclass(frozen=True)
+class HutchProfile:
+    """Frozen tree of hutch facts. Flat attribute access reaches the sections."""
+
+    identity: Identity = field(default_factory=Identity)
+    requests: Requests = field(default_factory=Requests)
+    dccm: DCCMProfile = field(default_factory=DCCMProfile)
+    monitors: Monitors = field(default_factory=Monitors)
+    xrt: XRTProfile = field(default_factory=XRTProfile)
+    optics: Optics = field(default_factory=Optics)
+    detection: Detection = field(default_factory=Detection)
+    ami: AmiExports = field(default_factory=AmiExports)
+    geometry: Geometry = field(default_factory=Geometry)
+    machine: Machine = field(default_factory=Machine)
+
+    def __getattr__(self, name):
+        # called only when normal lookup fails: search the sections
+        if name.startswith('_'):
+            raise AttributeError(name)
+        for sec in _SECTIONS:
+            try:
+                obj = object.__getattribute__(self, sec)
+            except AttributeError:
+                continue
+            if name in getattr(obj, '__dataclass_fields__', {}):
+                return getattr(obj, name)
+        raise AttributeError(f"HutchProfile has no field {name!r}")
+
+    # -- helpers -----------------------------------------------------------
+    def section_of(self, name: str) -> str:
+        """Name of the section that holds the flat field ``name``."""
+        for sec in _SECTIONS:
+            if name in getattr(self, sec).__dataclass_fields__:
+                return sec
+        raise KeyError(name)
+
+    def with_changes(self, **changes) -> 'HutchProfile':
+        """New profile with flat fields replaced, e.g. with_changes(dccm_move_timeout_s=40.0)."""
+        by_sec: Dict[str, Dict[str, Any]] = {}
+        for k, v in changes.items():
+            if k in _SECTIONS:
+                by_sec.setdefault('__whole__', {})[k] = v
+                continue
+            by_sec.setdefault(self.section_of(k), {})[k] = v
+        new = {sec: dataclasses.replace(getattr(self, sec), **kv)
+               for sec, kv in by_sec.items() if sec != '__whole__'}
+        new.update(by_sec.get('__whole__', {}))
+        return dataclasses.replace(self, **new)
+
+    def lookup(self, path: str):
+        """Value of 'field' or 'field[key]'."""
+        if '[' in path:
+            name, key = path[:-1].split('[', 1)
+            return getattr(self, name).get(key)
+        return getattr(self, path)
+
+    def validate(self, step: str) -> List[str]:
+        """Required fields of ``step`` that are None (or empty). Empty list = ready."""
+        missing = []
+        for path in STEP_REQUIREMENTS.get(step, []):
+            try:
+                v = self.lookup(path)
+            except (AttributeError, KeyError):
+                v = None
+            if v is None or (isinstance(v, (dict, tuple, list, str)) and len(v) == 0):
+                missing.append(path)
+        return missing
+
+    def to_dict(self) -> Dict[str, Any]:
+        return _plain(dataclasses.asdict(self))
+
+    def to_json_text(self) -> str:
+        return json.dumps(self.to_dict(), indent=1, sort_keys=True)
+
+    def sha256(self) -> str:
+        return hashlib.sha256(self.to_json_text().encode()).hexdigest()
+
+    def to_json(self, path) -> str:
+        """Write hutch_<hutch>.json (atomic) and return the sha256 of its bytes."""
+        text = self.to_json_text()
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text(text)
+        tmp.replace(path)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> 'HutchProfile':
+        kw = {}
+        for sec in _SECTIONS:
+            sec_cls = cls.__dataclass_fields__[sec].default_factory
+            vals = dict(d.get(sec, {}))
+            for k, v in list(vals.items()):
+                if isinstance(v, list):
+                    vals[k] = _tuplify(v)
+                elif isinstance(v, dict):
+                    vals[k] = {kk: (_tuplify(vv) if isinstance(vv, list) else vv)
+                               for kk, vv in v.items()}
+            known = sec_cls.__dataclass_fields__
+            kw[sec] = sec_cls(**{k: v for k, v in vals.items() if k in known})
+        return cls(**kw)
+
+    @classmethod
+    def load(cls, path) -> 'HutchProfile':
+        return cls.from_dict(json.loads(Path(path).read_text()))
+
+    def hutch_json_name(self) -> str:
+        return f"hutch_{self.identity.hutch.lower()}.json"
+
+    def results_root_path(self) -> Path:
+        return Path(self.identity.results_root.format(experiment=self.identity.experiment))
+
+
+def _tuplify(v):
+    return tuple(_tuplify(x) if isinstance(x, list) else x for x in v)
+
+
+def _plain(obj):
+    if isinstance(obj, dict):
+        return {str(k): _plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    return obj
+
+
+def validate(profile: HutchProfile, step: str) -> List[str]:
+    """Module-level form of HutchProfile.validate."""
+    return profile.validate(step)
+
+
+def tfs_model_z(profile: HutchProfile, energy_eV: float) -> float:
+    """Model TFS stage z (mm) at a real energy, linear in the scenario B track (168.8 mm at 7122 eV)."""
+    pts = sorted(profile.optics.tfs_track)
+    es = [p[0] for p in pts]
+    zs = [p[1] for p in pts]
+    e = float(energy_eV)
+    if e <= es[0]:
+        return float(zs[0])
+    for (e0, z0), (e1, z1) in zip(pts[:-1], pts[1:]):
+        if e0 <= e <= e1:
+            return float(z0 + (z1 - z0) * (e - e0) / (e1 - e0))
+    return float(zs[-1])
+
+
+MFX_PROFILE = HutchProfile()
