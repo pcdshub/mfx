@@ -282,14 +282,32 @@ def _lock_ok(s: Session, path: str) -> bool:
     return (not il.live) or il.is_open(path)
 
 
+def _nanmean(v) -> float:
+    a = np.asarray([_f(x) for x in v], dtype=float)
+    a = a[np.isfinite(a)]
+    return float(a.mean()) if a.size else float('nan')
+
+
 def _wave8_mean(s: Session, seconds: float = 2.0, n: int = 10) -> Dict[str, list]:
+    """Mean wave8 x/y per monitor; record only: an unreadable PV gives nan (with one
+    warning), never an exception (review B3)."""
     acc: Dict[str, list] = {}
     for _ in range(n):
-        for k, (x, y) in s.dev.wave8_xy().items():
+        try:
+            xy = s.dev.wave8_xy()
+        except Exception as e:
+            s.print(f"WARNING wave8 x/y read failed: {type(e).__name__}: {e} (recorded as nan)")
+            xy = {}
+        for k, (x, y) in xy.items():
             acc.setdefault(k, []).append((x, y))
         s.clock.sleep(seconds / n)
-    return {k: [float(np.nanmean([a[0] for a in v])), float(np.nanmean([a[1] for a in v]))]
-            for k, v in acc.items()}
+    if not acc:
+        acc = {k: [] for k in s.profile.wave8_xy_pvs}
+    out = {k: [_nanmean([a[0] for a in v]), _nanmean([a[1] for a in v])] for k, v in acc.items()}
+    dead = [k for k, xy in out.items() if not any(_fin(c) for c in xy)]
+    if dead:
+        s.print(f"WARNING wave8 x/y unreadable for {dead}: recorded as nan (record only)")
+    return out
 
 
 def _xrt_rbv(s: Session) -> Dict[str, Optional[float]]:
@@ -846,8 +864,14 @@ def rowland_align(s: Session, run_length=60, energy=7130.0, record=True, force=F
 
 
 def _ratio_dg2_dg1(s: Session, seconds=10.0) -> float:
+    """DG2/DG1 W8 ratio for T_meas; record only: nan with a warning when a PV does not
+    connect or the read fails (review B3), never an exception."""
     p = s.profile
-    r = s.dev.read_mean(p.throughput_monitors['DG2'], p.throughput_monitors['DG1'], seconds)
+    try:
+        r = s.dev.read_mean(p.throughput_monitors['DG2'], p.throughput_monitors['DG1'], seconds)
+    except Exception as e:
+        s.print(f"WARNING DG2/DG1 ratio not read ({type(e).__name__}: {e}): T_meas recorded as nan")
+        return float('nan')
     return _f(r.get('ratio')) if r.get('ok') or _fin(r.get('ratio')) else float('nan')
 
 
