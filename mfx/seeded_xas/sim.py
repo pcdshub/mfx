@@ -984,8 +984,8 @@ class SimDAQ:
 
     def setState(self, state):
         w = self.world
-        if state in ('paused', 'pause'):
-            self.step_calls.append('setState(paused)')
+        if str(state).startswith('pause'):
+            self.step_calls.append(f'setState({state})')
             raise SimError("DAQ pause refused: free-running DAQ, no pauses (D34)")
         if state not in ('connected', 'configured', 'running', 'unconfigured', 'allocated'):
             raise SimError(f"unknown DAQ state {state}")
@@ -1026,7 +1026,8 @@ class SimDAQ:
 
 class SimAMI:
     """AMI PvExport subscan exports (02 6.5) computed from the SET1/SET3 write history:
-    a ladder of five writes rising by exactly 1.00 eV at one DCCM setpoint is one subscan;
+    a ladder of five writes rising by exactly 1.00 eV at one DCCM setpoint, each held for
+    >= 100 shots, is one subscan;
     its estimate appears ``ami_latency_s`` after the ladder ends."""
 
     def __init__(self, world):
@@ -1046,15 +1047,24 @@ class SimAMI:
         h = w.request_hist
         now = w.now()
         i = self._done_idx
-        while i + 5 < len(h):          # need the write after the ladder to know its end
+        while i + 4 < len(h):
             vals = [h[i + j][1] for j in range(5)]
             esp = h[i][2]
+            # >= 100 shots per sub-step (0.83 s at 120 Hz): excludes the approach write
             ladder = all(abs(vals[j + 1] - vals[j] - 1.0) < 1e-6 for j in range(4)) and \
-                all(abs(h[i + j][2] - esp) < 1e-6 for j in range(5))
+                all(abs(h[i + j][2] - esp) < 1e-6 for j in range(5)) and \
+                all(h[i + j + 1][0] - h[i + j][0] >= 0.83 for j in range(4))
             if not ladder:
                 i += 1
                 continue
-            t_end = h[i + 5][0]
+            # end of sub-step 5: the next write, or 2 s of shots (AMI_SUBSTEP_MIN_S) without one
+            if i + 5 < len(h) and h[i + 5][0] - h[i + 4][0] < 2.0:
+                t_end = h[i + 5][0]
+                if t_end - h[i + 4][0] < 0.83:
+                    i += 1
+                    continue
+            else:
+                t_end = h[i + 4][0] + 2.0
             if now < t_end + w.params['ami_latency_s']:
                 break
             if 'ami_stale' not in w.scenario:

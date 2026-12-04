@@ -59,7 +59,7 @@ LEVELS = {
 }
 
 FLAGS = ('edge_after_retry', 'logparabola_invalid', 'wide_edge', 'no_beam', 'ami_stale',
-         'ami_invalid', 'unsettled', '')
+         'ami_invalid', 'unsettled', 'few_updates', '')
 
 
 # ---------------------------------------------------------------------------
@@ -472,6 +472,8 @@ class Subscan:
             centre, res.delta, res.ok, res.flag = est.centre, est.delta, est.ok, est.flag
             break
         res.tries, res.holds = tries, holds
+        if res.few_updates and not res.flag:
+            res.flag = 'few_updates'      # a read with < 2 CA updates (rate too low)
         res.hp_centre = float(centre)
         # level 2: AMI handshake
         if level == 2 and res.flag not in ('edge_after_retry', 'no_beam'):

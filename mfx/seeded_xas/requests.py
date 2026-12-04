@@ -1,8 +1,8 @@
 """
 Energy requests and the write interlock (02 sections 5.0, 5.2, 7.3, 7.8).
 
-- ``VernierRequest`` writes SET1 directly (D48: never dccm.energy_with_vernier /
-  energy_with_acr_status), ``put(wait=True, timeout=2.0)`` then the PV readback
+- ``VernierRequest`` writes SET1 directly (D48: never through the DCCM's combined
+  energy-plus-request axes), ``put(wait=True, timeout=2.0)`` then the PV readback
   compared within 0.005 eV; a mismatch raises ``RequestError``.
 - ``SeedRequest`` the same on SET3, only if SET3 exists (OPEN 2: absent on 12/4).
 - ``KRequest`` writes SET2 only through ``mfx.undulator_timing.request_k(...,
