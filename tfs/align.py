@@ -83,7 +83,10 @@ DCCM_STATE_IN = 2
 PP_TIMEOUT = 10.0  # s, for the pulse picker to read CLOSED before a move
 ATT_OPEN_MIN = 0.99  # transmission readback that counts as 1 (att_mfx_open_min)
 ATT_BACK_TIMEOUT = 10.0  # s, for the readback to return to 1 after a lens move, DCCM IN (D78)
-ATT_ALERT = "attenuator readback not 1 after lens move; reset from the TFS/attenuator screen"
+ATT_ALERT = ("attenuator readback not 1 after lens move (blade 11 still in?); reset from the TFS/attenuator "
+             "screen, or with a PI ruling rerun with blade11_restore=True, reason='<PI ruling>' (sets T=1 only)")
+ATT_RESTORE_T = 1.0  # blade11_restore: the only transmission ever written with the DCCM IN (never lower)
+_BLADE11 = {"restore": False, "reason": None}  # align_lenses/align_lens `blade11_restore`, `reason`
 
 
 # -- image analysis -----------------------------------------------------------------------------
@@ -414,6 +417,63 @@ def _wait_att_back(att):
         time.sleep(0.05)
 
 
+def _blade11_state(att=None):
+    """Blade 11 state string ('IN'/'OUT'/...; None if unreadable): the attenuator's filter11 if it has one,
+    else caget MFX:ATT:11:STATE."""
+    try:
+        blade = getattr(att, "filter11", None) if att is not None else None
+        if blade is not None:
+            return str(blade.state.get(as_string=True))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        value = caget(BLADE + ":STATE", as_string=True)
+        return None if value is None else str(value)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _set_blade11_restore(blade11_restore, reason):
+    """Validate and store the opt-in; True requires a non-empty reason (a PI ruling), which is logged."""
+    if blade11_restore:
+        if not reason or not str(reason).strip():
+            raise ValueError("blade11_restore=True needs reason='<PI ruling>' (D78 departure: the attenuator is "
+                             "set to T=1 after a lens move with the DCCM IN)")
+        message = (f"PI RULING blade11_restore: after each lens move with the DCCM IN the attenuator is set to "
+                   f"T={ATT_RESTORE_T:g} (never lower) if its readback is < {ATT_OPEN_MIN}: {reason}")
+        print(message)
+        _elog_post(message)
+    _BLADE11.update(restore=bool(blade11_restore), reason=reason if blade11_restore else None)
+
+
+def _elog_post(message):
+    """Best effort: post to the hutch eLog (the hutch-python `elog`), never raises."""
+    try:
+        from IPython import get_ipython
+
+        ip = get_ipython()
+        elog = ip.user_ns.get("elog") if ip is not None else None
+        if elog is not None:
+            elog.post(msg=message, tags="seeded_xas,tfs,pi_ruling")
+    except Exception as error:  # noqa: BLE001
+        print(f"eLog post failed: {error!r}")
+
+
+def _restore_blade11(att):
+    """
+    blade11_restore (opt-in, PI ruling): DCCM IN, after a lens move with the interlock clear, if the readback is
+    below ATT_OPEN_MIN set the attenuator to ATT_RESTORE_T = 1 only (never lower). _wait_att_back then waits
+    for the readback.
+    """
+    readback = _att_readback(att)
+    if readback >= ATT_OPEN_MIN:
+        return False
+    print(f"blade11_restore: readback {readback:.3g}, blade 11 {_blade11_state(att)}: att.mv({ATT_RESTORE_T:g}) "
+          f"(PI ruling: {_BLADE11['reason']})")
+    att.mv(ATT_RESTORE_T, wait=True, timeout=30.0)
+    return True
+
+
 def _beam_back():
     """
     Wait for the lens interlock to clear, then put the pulse picker back as saved. DCCM IN (or unreadable):
@@ -425,6 +485,8 @@ def _beam_back():
 
     _wait_for(INTERLOCK + ":FAULTED", 0)
     if _dccm_in():
+        if _BLADE11["restore"]:
+            _restore_blade11(att)
         _wait_att_back(att)
     else:
         deadline = time.monotonic() + 30.0
@@ -844,17 +906,22 @@ def _align_ring(lens, camera, spot, step=0.05, iterations=6, max_move=0.2, toler
 _METHODS = {"ring": _align_ring, "centroid": _align_centroid}
 
 
-def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None, **kwargs):
+def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None, blade11_restore=False,
+               reason=None, **kwargs):
     """
     Align one TFS lens (e.g. tfs.tfs_06), as align_lenses does, then put the lenses that were in back,
     each at its x and y. Raises before anything moves if the lens alone would fault the interlock:
-    align it with align_lenses and a lens legal alone. `dccm_in` as for align_lenses.
+    align it with align_lenses and a lens legal alone. `dccm_in`, `blade11_restore`, `reason` as for
+    align_lenses.
     """
+    _set_blade11_restore(blade11_restore, reason)  # raises before anything moves without a reason
     removed = {other: (_readback(other.x), _readback(other.y))
                for other in tfs.tfs_lenses if other is not lens and not other.removed}
     prefocus = [p for p in tfs.xrt_lenses if p.inserted]
-    align_lenses(tfs, [lens], camera, method, write_in_set, partners=False, dccm_in=dccm_in, **kwargs)
+    align_lenses(tfs, [lens], camera, method, write_in_set, partners=False, dccm_in=dccm_in,
+                 blade11_restore=blade11_restore, reason=reason, _logged=True, **kwargs)
     _DCCM["in"] = dccm_in
+    _BLADE11.update(restore=bool(blade11_restore), reason=reason if blade11_restore else None)
     try:
         _put_back(removed)
         for p in prefocus:
@@ -863,13 +930,14 @@ def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None
         _beam_back()
     finally:
         _DCCM["in"] = None
+        _BLADE11.update(restore=False, reason=None)
 
 
 # -- a combo ------------------------------------------------------------------------------------
 
 
 def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners=True, ask=True, dccm_in=None,
-                 **kwargs):
+                 blade11_restore=False, reason=None, _logged=False, **kwargs):
     """
     Align each TFS lens in `lenses` (a combo's lenses) and leave exactly them in, with the combo's
     prefocus lens, if any. `method` "ring": each lens's ring (a lens with no usable ring keeps
@@ -888,13 +956,22 @@ def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners
     SP1L0:DCCM:MMS:STATE:GET_RBV each time, 2 = IN; or a bool, or a callable returning one): with the
     DCCM IN or unreadable no attenuator is written, and the pulse picker reopens only once the
     transmission readback is back at 1; after 10 s it stays closed and this raises.
+
+    `blade11_restore` (default False = D78: write nothing, wait): opt-in for the case the TFS PLC does not take
+    blade 11 out by itself. True needs `reason` (the PI ruling; printed and posted to the eLog): with the DCCM
+    IN, after each lens move with the interlock clear, if the readback is below 0.99 the attenuator is set to
+    transmission 1.0 (never lower), then the readback must reach 0.99 before the pulse picker reopens.
     """
+    if not _logged:
+        _set_blade11_restore(blade11_restore, reason)  # raises before anything moves without a reason
     _DCCM["in"] = dccm_in
+    _BLADE11.update(restore=bool(blade11_restore), reason=reason if blade11_restore else None)
     try:
         with _recording():
             _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs)
     finally:
         _DCCM["in"] = None
+        _BLADE11.update(restore=False, reason=None)
 
 
 def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs):

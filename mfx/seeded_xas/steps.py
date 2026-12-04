@@ -876,9 +876,12 @@ def _ratio_dg2_dg1(s: Session, seconds=10.0) -> float:
 
 
 def _att_write_count(s: Session, t0: float) -> int:
+    """Code writes that lower the attenuator below att_mfx_open_min since t0 (D70); a write of
+    T=1 (blade11_restore, D76) is not a breach."""
     rdes = s.profile.att_mfx_rdes_pv
+    lo = s.profile.att_mfx_open_min
     return sum(1 for w in s.dev.writes if w.get('t', 0) >= t0 and w.get('target') == rdes
-               and w.get('source', 'code') == 'code')
+               and w.get('source', 'code') == 'code' and not _f(w.get('value')) >= lo)
 
 
 def _copy_zip(s: Session, src, prefix=''):
@@ -899,11 +902,11 @@ def _newest_zip(t0: float):
     return str(max(zs, key=lambda z: z.stat().st_mtime)) if zs else None
 
 
-def _align(s: Session, lenses, method, write_in_set, dccm_in):
+def _align(s: Session, lenses, method, write_in_set, dccm_in, blade11_restore=False, reason=None):
     d = s.dev
     if d.world is not None:
         out = d.tfs.align_lenses(tuple(lenses), cam='DG2', method=method, write_in_set=write_in_set,
-                                 zip_dir=s.shift_dir / 'tfs' / 'raw')
+                                 zip_dir=s.shift_dir / 'tfs' / 'raw', blade11_restore=blade11_restore)
         return out.get('zip')
     import tfs.align as tal
     from tfs.transfocator_scan import gigE_camera_accessor
@@ -917,6 +920,10 @@ def _align(s: Session, lenses, method, write_in_set, dccm_in):
     elif dccm_in:
         raise StepError("tfs.align.align_lenses has no dccm_in argument (old tfs on the path?): "
                         "restart mfx3 on the 1020947-seeded-xas branch (review B0)")
+    if blade11_restore:
+        if 'blade11_restore' not in params:
+            raise StepError("tfs.align.align_lenses has no blade11_restore argument (old tfs): restart mfx3")
+        kw.update(blade11_restore=True, reason=reason, _logged=True)
     tal.align_lenses(d.tfs, _tfs_lens_objs(s, lenses), cam, **kw)
     return _newest_zip(t0)
 
@@ -930,10 +937,17 @@ def _sig_params(fn) -> set:
 
 
 def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False,
-                 force=False, reason='') -> StepResult:
+                 force=False, reason='', blade11_restore=False) -> StepResult:
     d, p = s.dev, s.profile
     st = d.dccm_state()
     lenses = tuple(int(n) for n in lenses)
+    if blade11_restore:
+        if test:
+            raise StepError("blade11_restore applies to the alignment of record (DCCM IN); the pink test "
+                            "re-applies the transmission itself")
+        if not reason or not str(reason).strip():
+            raise StepError("blade11_restore=True needs reason='<PI ruling>' (D78 departure: T=1.0 only, "
+                            "never lower, after each lens move with the DCCM IN)")
     markers = _pp_block_markers(s)
     t_start = s.now()
     if test:
@@ -989,8 +1003,11 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
     if not _fin(t_out):
         s.print("NOTE lenses in at the start: T_meas needs a lenses-out reading; not measured")
     tw = s.now()
+    if blade11_restore:
+        d.post(f"PI RULING S3 blade11_restore: after each lens move with the DCCM IN the attenuator is set to "
+               f"T=1.0 (never lower) if its readback is < {p.att_mfx_open_min}: {reason}", tag='pi_ruling')
     try:
-        zip_path = _align(s, lenses, method, write_in_set, True)
+        zip_path = _align(s, lenses, method, write_in_set, True, blade11_restore, reason)
     except Exception as e:
         return _done(s, 's3', False, f"align_lenses raised: {type(e).__name__}: {e}; lenses left where "
                      f"align_lenses left them (its printout says where each was)", values=dict(unmet=unmet))
@@ -1016,7 +1033,8 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
              ref_lenses_in=ref, align_zip=z, align_zip_sha256=sha, att_moved=bool(att_moved),
              blade11_in_count=n_b11, forced=bool(unmet))
     if markers.get('tfs.transfocator'):
-        s.print(f"lens_minder: tfs.lens_minder(lenses={lenses}) in a second mfx3 session "
+        b11 = f", blade11_restore=True, reason={reason!r}" if blade11_restore else ''
+        s.print(f"lens_minder: tfs.lens_minder(lenses={lenses}{b11}) in a second mfx3 session "
                 f"(pulse-picker-only block, D75)")
     else:
         s.print("lens_minder: tfs.transfocator.PP_BLOCK absent: do not start lens_minder with the DCCM IN (9.3)")
@@ -1026,6 +1044,47 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
         txt += "; att_moved: the attenuator request dropped during the alignment (D70 breach): att(1), rerun"
     return _done(s, 's3', passed, txt, values=dict(t_meas=tm, att_moved=att_moved, unmet=unmet),
                  flags=['t_meas'] if flag else [])
+
+
+def _blade11_state(s: Session):
+    """Blade 11 state: the attenuator object's filter11 if it has one, else caget <att_blade11_pv>:STATE."""
+    d, p = s.dev, s.profile
+    if d.world is not None:
+        return 'IN' if d.world.att.blade11_in() else 'OUT'
+    try:
+        f11 = getattr(d.att, 'filter11', None)
+        if f11 is not None:
+            return str(f11.state.get(as_string=True))
+    except Exception:
+        pass
+    v = d.get(p.att_blade11_pv + ':STATE', as_string=True)
+    return None if v is None else str(v)
+
+
+def blade11_watch(s: Session, seconds=15) -> StepResult:
+    """Read only (review B2 / D78 check): print blade 11 state, MFX:ATT:COM:R_CUR and the lens
+    interlock once per second for ``seconds``. Writes nothing."""
+    d, p = s.dev, s.profile
+    rcur = p.att_mfx_trans_pv or (p.att_mfx_rdes_pv.replace('R_DES', 'R_CUR'))
+    rows = []
+    n = max(1, int(round(float(seconds))))
+    for i in range(n + 1):
+        b = _blade11_state(s)
+        T = d.att_T()
+        flt = d.get('MFX:LENS:BEAM:FAULTED') if d.world is None else None
+        rows.append(dict(t=i, blade11=b, r_cur=T, faulted=flt))
+        s.print(f"  t={i:3d} s  {p.att_blade11_pv}:STATE {b}   {rcur} {T:.3g}"
+                + (f"   MFX:LENS:BEAM:FAULTED {flt}" if flt is not None else ''))
+        if i < n:
+            s.clock.sleep(1.0)
+    last = rows[-1]
+    out = last['blade11'] is not None and str(last['blade11']).upper() == 'OUT' and _fin(last['r_cur']) \
+        and last['r_cur'] >= p.att_mfx_open_min
+    txt = (f"blade 11 {last['blade11']}, R_CUR {last['r_cur']:.3g} after {n} s: " +
+           ("D78 holds (the PLC took blade 11 out)" if out else
+            "blade 11 still in / readback < 0.99: D78 does not hold; with a PI ruling use "
+            "x.s3_crl_align(lenses, blade11_restore=True, reason='<ruling>')"))
+    return StepResult('blade11_watch', None, values=dict(rows=rows), text=f"DONE {txt}")
 
 
 def lens_ab(s: Session, energy=LENS_AB_EV, measure_s=60, **kw) -> StepResult:

@@ -678,6 +678,8 @@ class SimAtt:
         before = self.position
         target = float(T)
         self.T = target
+        if target >= 0.99:
+            self.blade11_until = -1e18      # re-applying the transmission takes blade 11 out (11-16 code)
         if 'att_stuck' in w.scenario and target >= 0.99 and before < 0.99:
             self.T = 0.5
         w.clock.sleep(1.0)
@@ -830,6 +832,8 @@ class SimTFS:
                     raise RuntimeError(f"pulse picker not CLOSED before moving TFS:{int(n):02d}: "
                                        f"{w.pp.position}")
                 self._move_lens(lens, state)
+                if kw.get('blade11_restore') and w.dccm.state() == 'IN' and w.att.position < 0.99:
+                    w.att(1.0, source='code')        # opt-in (PI ruling): T=1 only, never lower
                 if not self._wait_blade11_out():
                     # D78: attenuator readback not back to 1 in 10 s: picker stays closed
                     raise RuntimeError(f"attenuator blade 11 still in 10 s after moving TFS:{int(n):02d}: "

@@ -63,7 +63,9 @@ _PROC = {
     'P': """Phase P, pink beam, DCCM OUT (D6, D74, D77):
   x.e1_pink_foil()            XRT parked at 7122.5 eV, Fe foil out/in/out/in, att=1 (D71); Zyla max recorded (D66)
   x.set_sample('ip_foil'); x.rowland_align()     pink may be attenuated by the operator (D70)
-  x.s3_crl_align((4, 5, 6), test=True)          ~20 min pink CRL test (Amine Lamouchi, slimbark); ends lenses out""",
+  x.s3_crl_align((4, 5, 6), test=True)          ~20 min pink CRL test (Amine Lamouchi, slimbark); ends lenses out
+  x.blade11_watch(15)         read only, right after one lens y move: does blade 11 come out by itself (D78)?
+                              if it stays IN: PI ruling, then x.s3_crl_align((4,5,6), blade11_restore=True, reason=...)""",
     'S': """Phase S, pure SASE, DCCM in:
   x.dccm_in(); x.beam_mode('sase')
   x.s7_k_offset(); x.cal_accept('k_offset')
@@ -74,6 +76,7 @@ _PROC = {
   x.s1_crosshairs(); x.cal_accept('trajectory_s1')
   x.s2_dccm_walk()            (7085, 7160, 7122) eV in that order (D62); x.cal_accept('trajectory_s2')
   x.s3_crl_align((4, 5, 6))   alignment of record, DCCM IN, pulse-picker-only beam block (D75); x.cal_accept('lenses')
+                              (blade11_restore=True, reason='<PI ruling>' if blade 11 does not come out by itself)
   x.s9_focus((4, 5, 6)); x.cal_accept('focus')
   x.s10_seer_align() ... x.s10_seer_align(done=True); x.cal_accept('seer_positions')
   x.s5_xrt_position(); x.cal_accept('xrt_position')
@@ -139,7 +142,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  first use  x.first_use_dccm_insert() x.dccm_test() x.first_use_vernier() x.first_use_k(acr_list=...) x.first_use_seed()
  settings   x.set_monitor(i0='DG2') x.set_throughput_monitor(name) x.seed_control(mode) x.subscan_mode(level, reason)
             x.map_mode(on, reason) x.beam_mode('seeded'|'sase') x.set_sample(name)
- phase P    x.e1_pink_foil(att=1) x.rowland_align() x.s3_crl_align((4, 5, 6), test=True)
+ phase P    x.e1_pink_foil(att=1) x.rowland_align() x.s3_crl_align((4, 5, 6), test=True) x.blade11_watch(15)
  phase S    x.dccm_in() x.dccm_out(reason=...) x.s7_k_offset() x.s4_dccm_foil() x.s6_spec_maps() x.d1_sase()
  phase W    x.s1_crosshairs() x.s2_dccm_walk() x.s3_crl_align((4, 5, 6)) x.s9_focus((4, 5, 6)) x.s10_seer_align()
             x.s5_xrt_position() x.s8_lag_test() x.acceptance(mode='sase') x.sase_xanes(n)
@@ -556,9 +559,19 @@ class User:
         return self._do('s2_dccm_walk', steps.s2_dccm_walk, energies=energies, cam=cam, frames=frames,
                         record=record, force=force, reason=reason)
 
-    def s3_crl_align(self, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False, force=False, reason=''):
+    def s3_crl_align(self, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False, force=False, reason='',
+                     blade11_restore=False):
+        """S3. blade11_restore=True (with reason='<PI ruling>'): with the DCCM IN, after each lens move the
+        attenuator is set to T=1.0 only (never lower) if its readback is < 0.99 (D78 departure; for a TFS PLC
+        that does not take blade 11 out itself; check with x.blade11_watch() in the pink test)."""
         return self._do('s3_crl_align', steps.s3_crl_align, lenses=lenses, method=method,
-                        write_in_set=write_in_set, test=test, force=force, reason=reason)
+                        write_in_set=write_in_set, test=test, force=force, reason=reason,
+                        blade11_restore=blade11_restore)
+
+    def blade11_watch(self, seconds=15):
+        """Read only: blade 11 state and the transmission readback once per second (pink test, after a lens y
+        move with MFX:LENS:BEAM:FAULTED back at 0)."""
+        return self._do('blade11_watch', steps.blade11_watch, seconds=seconds)
 
     def s9_focus(self, lenses=(4, 5, 6), z=None, energy=XANES_K_CENTER_EV):
         return self._do('s9_focus', steps.s9_focus, lenses=lenses, z=z, energy=energy)

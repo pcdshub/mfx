@@ -410,3 +410,73 @@ def test_beam_back_reopen_bounded(align_world):
     with pytest.raises(RuntimeError, match="not OPEN"):
         align._beam_back()
     assert time.monotonic() - t0 < 3 * align.PP_TIMEOUT + 1.0
+
+
+# -- review B2: blade11_restore opt-in (PI ruling) ---------------------------------------------------
+
+
+def test_align_blade11_restore_needs_reason():
+    with pytest.raises(ValueError, match="reason"):
+        align.align_lenses(None, [], None, dccm_in=True, blade11_restore=True)
+    assert align._BLADE11["restore"] is False
+
+
+def test_align_blade11_restore_sets_T1_only(align_world, monkeypatch):
+    world = align_world(stuck=True, dccm=2)  # the PLC never takes blade 11 out
+    align._BLADE11.update(restore=True, reason="PI ruling test")
+    try:
+        align._save_beam()
+        align._move(world.lens.y, 0.1)
+        align._beam_back()
+    finally:
+        align._BLADE11.update(restore=False, reason=None)
+    assert world.att.writes == [1.0]  # T=1 only, never lower
+    assert world.pp.position == "OPEN"
+    t_w = [t for t, k, _ in world.events if k == "att_write"][0]
+    t_o = [t for t, k, _ in world.events if k == "pp_open"][0]
+    assert t_o >= t_w
+    for _, kind, rb in world.events:
+        if kind == "pp_open":
+            assert rb >= 0.99
+
+
+def test_align_blade11_restore_no_write_when_readback_1(align_world):
+    world = align_world(dccm=2)
+    align._BLADE11.update(restore=True, reason="PI ruling test")
+    try:
+        align._save_beam()
+        align._beam_back()          # no lens move: readback 1, nothing written
+    finally:
+        align._BLADE11.update(restore=False, reason=None)
+    assert world.att.writes == []
+
+
+def test_align_lenses_blade11_flag_passed_and_cleared(align_world, monkeypatch):
+    align_world(dccm=2)
+    seen = {}
+    monkeypatch.setattr(align, "_align_lenses", lambda *a, **k: seen.update(dict(align._BLADE11)))
+    monkeypatch.setattr(align, "_recording", __import__("contextlib").nullcontext)
+    align.align_lenses(None, [], None, dccm_in=True, blade11_restore=True, reason="ruling")
+    assert seen == {"restore": True, "reason": "ruling"}
+    assert align._BLADE11 == {"restore": False, "reason": None}
+
+
+def test_alert_mentions_blade11_restore(align_world, capsys):
+    world = align_world(stuck=True)
+    align._save_beam()
+    align._move(world.lens.y, 0.1)
+    with pytest.raises(RuntimeError, match="blade11_restore"):
+        align._beam_back()
+    assert "blade11_restore=True" in capsys.readouterr().out
+
+
+def test_minder_blade11_restore(minder):
+    world = minder(stuck=True, dccm=True, blade11_restore=True, reason="PI ruling test")
+    assert world.att.writes == [1.0]
+    assert world.kinds()[:2] == ["pp_close", "lens_move"] and "pp_open" in world.kinds()
+    assert world.n_fix == 1
+
+
+def test_minder_blade11_restore_needs_reason(minder):
+    with pytest.raises(ValueError, match="reason"):
+        minder(stuck=True, dccm=True, blade11_restore=True)

@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 
 PP_BLOCK = True  # D75 marker: with the DCCM IN lens_minder blocks the beam with the pulse picker only
 DCCM_STATE = "SP1L0:DCCM:MMS:STATE:GET_RBV"  # mbbi: 0 UNKNOWN, 1 OUT, 2 IN
-ATT_ALERT = "attenuator readback not 1 after lens move; reset from the TFS/attenuator screen"
+ATT_ALERT = ("attenuator readback not 1 after lens move (blade 11 still in?); reset from the TFS/attenuator "
+             "screen, or with a PI ruling restart with blade11_restore=True, reason='<PI ruling>' (sets T=1 only)")
+ATT_RESTORE_T = 1.0  # blade11_restore: the only transmission written with the DCCM IN (never lower)
 
 
 def _dccm_state(dccm_in=None):
@@ -611,9 +613,19 @@ class MFXTransfocator(TransfocatorBase):
         dccm_in=None,
         att_open_min=0.99,
         att_back_timeout=10.0,
+        blade11_restore=False,
+        reason=None,
     ):
         """
         Keep the TFS lens y motors on their setpoints until stopped.
+
+        ``blade11_restore`` (default False = D78, no attenuator write): opt-in
+        for the case the TFS PLC does not take blade 11 out by itself; needs
+        ``reason`` (the PI ruling, logged and posted to the eLog). With the
+        DCCM IN, after a correction, if the readback is below
+        ``att_open_min`` the attenuator is set to transmission 1.0 only (never
+        lower), then the readback must reach ``att_open_min`` within
+        ``att_back_timeout`` before the pulse picker is restored.
 
         Beam block with the DCCM IN (D75, D78; ``PP_BLOCK``): ``att_block=None``
         (default) reads the DCCM state (``dccm_in``: None reads
@@ -758,6 +770,23 @@ class MFXTransfocator(TransfocatorBase):
         >>> tfs.lens_minder([4, 5, 8], close_beam=False)
         """
         import time as _time
+
+        if blade11_restore:
+            if not reason or not str(reason).strip():
+                raise ValueError("blade11_restore=True needs reason='<PI ruling>' (D78 departure)")
+            _msg = (f"PI RULING lens_minder blade11_restore: after a correction with the DCCM IN the "
+                    f"attenuator is set to T={ATT_RESTORE_T:g} (never lower) if its readback is < "
+                    f"{att_open_min}: {reason}")
+            logger.warning(_msg)
+            print(_msg)
+            try:
+                from IPython import get_ipython
+                _ip = get_ipython()
+                _elog = _ip.user_ns.get("elog") if _ip is not None else None
+                if _elog is not None:
+                    _elog.post(msg=_msg, tags="seeded_xas,tfs,pi_ruling")
+            except Exception as _ex:
+                logger.warning(f"lens_minder: eLog post failed: {_ex!r}")
         from tfs.lens import LENS_MOTOR_PVS
 
         lenses = [int(n) for n in (lenses if hasattr(lenses, "__iter__") else [lenses])]
@@ -954,7 +983,18 @@ class MFXTransfocator(TransfocatorBase):
                 return float("nan")
 
         def _att_back():
-            """D78: wait (no write) for the transmission readback to return to 1."""
+            """D78: wait (no write) for the transmission readback to return to 1.
+            blade11_restore (PI ruling): first set T=1.0 only if the readback is below
+            att_open_min, then wait."""
+            if blade11_restore and not _att_readback() >= att_open_min:
+                logger.warning(
+                    f"lens_minder: blade11_restore: readback {_att_readback():.3g}: "
+                    f"att.move({ATT_RESTORE_T:g}) (PI ruling: {reason})")
+                try:
+                    _att_wait_idle()
+                    att.move(ATT_RESTORE_T, wait=True, timeout=att_timeout)
+                except Exception as ex:
+                    logger.error(f"lens_minder: blade11_restore att.move({ATT_RESTORE_T:g}) failed: {ex}")
             return _pp_wait(lambda: _att_readback() >= att_open_min, timeout=att_back_timeout)
 
         def _pp_only():

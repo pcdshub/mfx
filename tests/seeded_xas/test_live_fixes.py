@@ -386,3 +386,38 @@ def test_m8_string_mode_still_works(tmp_path):
     eng = sc.ScanEngine(dev, tmp_path / 'sh', 'DRYRUN20261204', print_fn=lambda *a, **k: None)
     eng.row = lambda *a, **k: None
     assert eng.filter_move('Fe') is True
+
+
+# ---------------------------------------------------------------- B2
+
+def test_b2_s3_blade11_stuck_default_fails_with_hint(tmp_path):
+    s = _session(tmp_path, scenario='blade11_stuck', dccm='IN')
+    r = steps.s3_crl_align(s, (4, 5, 6))
+    assert r.passed is False and 'blade 11' in r.text
+
+
+def test_b2_s3_blade11_restore_needs_reason(tmp_path):
+    s = _session(tmp_path, scenario='blade11_stuck', dccm='IN')
+    with pytest.raises(steps.StepError, match='reason'):
+        steps.s3_crl_align(s, (4, 5, 6), blade11_restore=True)
+
+
+def test_b2_s3_blade11_restore_passes_and_writes_only_T1(tmp_path):
+    s = _session(tmp_path, scenario='blade11_stuck', dccm='IN')
+    t0 = s.dev.clock.time()
+    r = steps.s3_crl_align(s, (4, 5, 6), blade11_restore=True, reason='PI ruling 12-04 test')
+    assert r.passed, r.text
+    code = [x for x in s.dev.world.att.log if x['t'] >= t0 and x.get('source') == 'code']
+    assert code and all(x['value'] == 1.0 for x in code)
+    assert any('PI RULING' in x['msg'] and 'pi_ruling' in x['tags'] for x in s.dev.world.elog.posts)
+
+
+def test_b2_blade11_watch_read_only(tmp_path):
+    s = _session(tmp_path, dccm='OUT')
+    n0 = len(s.dev.writes)
+    r = steps.blade11_watch(s, 3)
+    assert len(r.values['rows']) == 4 and 'D78 holds' in r.text
+    assert len(s.dev.writes) == n0
+    s.dev.world.att.plc_blade11(s.dev.clock.time() + 100)
+    r = steps.blade11_watch(s, 2)
+    assert 'does not hold' in r.text
