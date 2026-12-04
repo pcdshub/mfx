@@ -1311,8 +1311,6 @@ class CalibrationRecord:
             e = self.accepted(n, allow_stale=True)
             pe = self.pending(n)
             fr = self.latest_fragment(n)
-            if e is None and pe is None and fr is None and name is None:
-                continue
             if e is not None:
                 lines.append('  %-22s %s +- %s %s  [%s, %s, shift %s, run %s, age %s%s]' % (
                     n, _short(e.get('value')), _short(e.get('sigma')), e.get('unit'), e.get('source'),
