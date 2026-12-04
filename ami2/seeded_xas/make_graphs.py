@@ -23,7 +23,10 @@ VERSION = 'seeded_xas-ami-1.0'
 DEFAULTS = dict(
     # epicsArch aliases as recorded in mfx102095027 (Nov 2026). 03 0.2 proposes vern_set, k_set, dccm_sp,
     # dccm_rbv: pass those with --vern etc. once DAQ staff confirm the December epicsArch file.
-    vern='user_set_vernier', kset='user_set_k', dccm_sp='dccm_E_setpoint', dccm_rbv='dccm_E',
+    # dccm_E_setpoint / dccm_E (Ophyd energy PVs) were found STALE (Step 0, Dec 2026): E_dccm comes from
+    # DCCM_th1 (--dccm-energy th1, default) or from the PLC CmdkeV / EstEnergy_RBV aliases (--dccm-energy sp).
+    vern='user_set_vernier', kset='user_set_k', dccm_energy='th1', dccm_th1='DCCM_th1',
+    dccm_sp='dccm_sp', dccm_rbv='dccm_rbv',
     gd='gasdet:raw:f11ENRC', hxx='HxxDg1BmMon:raw:totalIntensityJoules',
     dg1='MfxDg1BmMon:raw:totalIntensityJoules', dg2='MfxDg2BmMon:raw:totalIntensityJoules',
     jf='jungfrau:raw:calib', seer='epix100_1:raw:calib', xrt='none', cam='inline_alvium:raw:value', cam_type='float', cam_shape='',
@@ -82,13 +85,35 @@ def O(node, term='Out'):
     return (node, term)
 
 
+def e_axis(a):
+    return 'E_dccm from TH1 (uncal.)' if a.dccm_energy == 'th1' else 'E_dccm'
+
+
+def add_dccm(f, a):
+    """Node `dccm_e` (worker): E_dccm bin value 'sp' and settle partner 'rbv' (eV), see nodes/dccm_e.py."""
+    if 'dccm_e' not in f._names:
+        f.source('eventid', INT)
+        if a.dccm_energy == 'th1':
+            f.source(a.dccm_th1, FLOAT)
+            ins = [('eventid', INT, O('eventid')), ('th1', FLOAT, O(a.dccm_th1))]
+        else:
+            f.source(a.dccm_sp, FLOAT)
+            f.source(a.dccm_rbv, FLOAT)
+            ins = [('eventid', INT, O('eventid')), ('sp', FLOAT, O(a.dccm_sp)), ('rbv', FLOAT, O(a.dccm_rbv))]
+        f.python('dccm_e', ins, [('sp', FLOAT), ('rbv', FLOAT)],
+                 node_text('dccm_e.py', {'mode': a.dccm_energy, 'f_arch_hz': a.f_arch}), col=1,
+                 label='%s (eV) and settle test input (worker)' % e_axis(a))
+    return O('dccm_e', 'sp'), O('dccm_e', 'rbv')
+
+
 # ---------------------------------------------------------------------------------------------------
 def g_subscan(a):
     f = FC('subscan')
     add_constants(f, a)
-    srcs(f, a, ['vern', 'dccm_sp', 'dccm_rbv', 'hxx', 'dg1', 'dg2', 'gd'])
+    srcs(f, a, ['vern', 'hxx', 'dg1', 'dg2', 'gd'])
+    sp, rbv = add_dccm(f, a)
     f.rolling('subscan_buffer', a.subscan_buffer,
-              [O('eventid'), O(a.vern), O(a.dccm_sp), O(a.dccm_rbv), O(a.hxx), O(a.dg1), O(a.dg2), O(a.gd)])
+              [O('eventid'), O(a.vern), sp, rbv, O(a.hxx), O(a.dg1), O(a.dg2), O(a.gd)])
     outs = [('rec_hxx', A1), ('rec_dg1', A1), ('rec_dg2', A1), ('center', FLOAT), ('seq', INT), ('dccm', FLOAT),
             ('ok', INT), ('diff', A1), ('x', A1), ('t', A1), ('summary', ANY)]
     f.python('subscan_est', [('buf', A1, O('subscan_buffer')), ('k', ANY, O('constants_pick'))], outs,
@@ -98,7 +123,7 @@ def g_subscan(a):
                         ('subscan_rec_dg2', 'rec_dg2'), ('subscan_diff', 'diff')]:
         f.pvexport('pv_' + alias, alias, O('subscan_est', term))
     f.line_plot('C11 window', [(O('subscan_est', 'x'), O('subscan_est', 't'))],
-                label='C11 sub-step T (tput_mon / gasdet) vs detuning (request - DCCM setpoint, eV)')
+                label='C11 sub-step T (tput_mon / gasdet) vs detuning (request - %s, eV)' % e_axis(a))
     f.objview('C11 summary', O('subscan_est', 'summary'), label='C11 subscan record, AMI - hutch centre')
     return f
 
@@ -106,13 +131,14 @@ def g_subscan(a):
 def g_prod(a):
     f = FC('prod')
     add_constants(f, a)
-    srcs(f, a, ['jf', 'gd', 'hxx', 'dg1', 'dg2', 'dccm_sp', 'dccm_rbv'])
+    srcs(f, a, ['jf', 'gd', 'hxx', 'dg1', 'dg2'])
+    sp, rbv = add_dccm(f, a)
     f.python('jf_roi', [('calib', A3, O(a.jf))], [('roi', FLOAT), ('bkg', FLOAT)],
              node_text('jf_roi.py', {'roi': box(a.jf_roi), 'bkg': box(a.jf_bkg)}), col=1,
              label='Jungfrau Rowland-line ROI (worker)')
     f.python('prod_chain', [('roi', FLOAT, O('jf_roi', 'roi')), ('gd', FLOAT, O(a.gd)), ('hxx', FLOAT, O(a.hxx)),
-                            ('dg1', FLOAT, O(a.dg1)), ('dg2', FLOAT, O(a.dg2)), ('sp', FLOAT, O(a.dccm_sp)),
-                            ('rbv', FLOAT, O(a.dccm_rbv)), ('k', ANY, O('constants'))],
+                            ('dg1', FLOAT, O(a.dg1)), ('dg2', FLOAT, O(a.dg2)), ('sp', FLOAT, sp),
+                            ('rbv', FLOAT, rbv), ('k', ANY, O('constants'))],
              [('key', FLOAT), ('roi_v', FLOAT), ('dg2_v', FLOAT), ('dg1_v', FLOAT)],
              node_text('prod_chain.py'), col=2, label='shot chain (worker)')
     mvs, counts = f.mean_vs_scan('xanes_bins', O('prod_chain', 'key'),
@@ -121,7 +147,7 @@ def g_prod(a):
     f.python('xanes', [('bins', A1, O(mvs, 'Bins')), ('roi', A1, O(mvs, counts[0])), ('dg2', A1, O(mvs, counts[1])),
                        ('dg1', A1, O(mvs, counts[2])), ('k', ANY, O('constants_pick'))],
              [('e', A1), ('mu', A1), ('mu_alt', A1), ('acc', A1), ('summary', ANY)],
-             node_text('xanes.py'), col=4, label='XANES and acceptance checks (E1, P1)')
+             node_text('xanes.py', {'axis': e_axis(a)}), col=4, label='XANES and acceptance checks (E1, P1)')
     f.line_plot('P1 XANES', [(O('xanes', 'e'), O('xanes', 'mu')), (O('xanes', 'e'), O('xanes', 'mu_alt'))],
                 col=5, label='P1/E1 mu = Rowland ROI / I0 vs energy (primary I0 trace 1, other I0 trace 2)')
     f.objview('E1 checks', O('xanes', 'summary'), col=5, label='E1 acceptance checks / P1 readout')
@@ -132,7 +158,7 @@ def g_prod(a):
 def g_core(a):
     f = FC('core')
     add_constants(f, a)
-    srcs(f, a, ['gd', 'hxx', 'dg1', 'dg2', 'dccm_sp'])
+    srcs(f, a, ['gd', 'hxx', 'dg1', 'dg2'])
     f.rolling('mon_buffer', 1200, [O('eventid'), O(a.gd), O(a.hxx), O(a.dg1), O(a.dg2)])
     f.python('core_stats', [('buf', A1, O('mon_buffer'))],
              [('gd', FLOAT), ('hxx', FLOAT), ('dg1', FLOAT), ('dg2', FLOAT), ('tput', FLOAT), ('tput10', FLOAT),
@@ -157,7 +183,8 @@ def g_core(a):
         f.python('jf_roi', [('calib', A3, O(a.jf))], [('roi', FLOAT), ('bkg', FLOAT)],
                  node_text('jf_roi.py', {'roi': box(a.jf_roi), 'bkg': box(a.jf_bkg)}), col=1,
                  label='Jungfrau Rowland-line ROI (worker)')
-        f.rolling('lag_buffer', 2400, [O('eventid'), O(a.dccm_sp), O(a.dg1), O(a.dg2), O('jf_roi', 'roi')])
+        sp, _ = add_dccm(f, a)
+        f.rolling('lag_buffer', 2400, [O('eventid'), sp, O(a.dg1), O(a.dg2), O('jf_roi', 'roi')])
         f.python('lag', [('buf', A1, O('lag_buffer'))], [('table', A1), ('alarm', INT), ('summary', ANY)],
                  node_text('lag.py'), col=3, label='A16 off-by-one check')
         f.objview('A16 lag', O('lag', 'summary'), col=4, label='A16 r(lag) MfxDg1/MfxDg2 vs Rowland ROI')
@@ -187,16 +214,17 @@ def g_core(a):
 def g_cal(a):
     f = FC('cal')
     add_constants(f, a)
-    srcs(f, a, ['dccm_sp', 'kset', 'hxx', 'gd'])
-    f.python('cal_key', [('sp', FLOAT, O(a.dccm_sp)), ('k_set', FLOAT, O(a.kset)), ('hxx', FLOAT, O(a.hxx)),
+    srcs(f, a, ['kset', 'hxx', 'gd'])
+    sp, _ = add_dccm(f, a)
+    f.python('cal_key', [('sp', FLOAT, sp), ('k_set', FLOAT, O(a.kset)), ('hxx', FLOAT, O(a.hxx)),
                          ('gd', FLOAT, O(a.gd))], [('key_k', FLOAT), ('key_e', FLOAT), ('T', FLOAT)],
              node_text('cal_key.py'), col=1, label='bin keys and T (worker)')
     m7, c7 = f.mean_vs_scan('s7_bins', O('cal_key', 'key_k'), [O('cal_key', 'T')], col=2)
     f.python('s7_fit', [('bins', A1, O(m7, 'Bins')), ('vals', A1, O(m7, c7[0]))],
-             [('x', A1), ('y', A1), ('table', A1), ('summary', ANY)], node_text('s7_fit.py'), col=3,
+             [('x', A1), ('y', A1), ('table', A1), ('summary', ANY)], node_text('s7_fit.py', {'axis': e_axis(a)}), col=3,
              label='S7 SASE centre vs K request')
     f.line_plot('C7 S7', [(O('s7_fit', 'x'), O('s7_fit', 'y'))], col=4,
-                label='C7 (S7) T = HxxDg1BmMon/gasdet vs E_dccm, one trace per K request')
+                label='C7 (S7) T = HxxDg1BmMon/gasdet vs %s, one trace per K request' % e_axis(a))
     f.objview('C7 table', O('s7_fit', 'summary'), col=4, label='C7 K request -> SASE centre, K offset (DCCM axis)')
     for key, roi, axis, deg, tag in (('xrt', a.xrt_roi, a.xrt_axis, 1, 'XRT'), ('seer', a.seer_roi, a.seer_axis, 2,
                                                                                  'SEER')):
@@ -210,19 +238,19 @@ def g_cal(a):
         mb, cb = f.mean_vs_scan(key + '_map_bins', O('cal_key', 'key_e'), [O(n, 'cen')], col=2)
         f.python(key + '_map', [('bins', A1, O(mb, 'Bins')), ('cen', A1, O(mb, cb[0])), ('k', ANY, O('constants_pick'))],
                  [('x', A1), ('y', A1), ('coef', A1), ('summary', ANY)],
-                 node_text('map_fit.py', {'deg': deg, 'name': tag}), col=3, label='S6 %s map' % tag)
+                 node_text('map_fit.py', {'deg': deg, 'name': tag, 'axis': e_axis(a)}), col=3, label='S6 %s map' % tag)
         f.line_plot('C6 %s map' % tag, [(O(key + '_map', 'x'), O(key + '_map', 'y'))], col=4,
-                    label='C6 (S6) %s line centroid (px) vs E_dccm; SASE points only make maps' % tag)
+                    label='C6 (S6) %s line centroid (px) vs %s; SASE points only make maps' % (tag, e_axis(a)))
         f.objview('C6 %s fit' % tag, O(key + '_map', 'summary'), col=4, label='C6 %s fit' % tag)
         if key == 'xrt':      # S4: foil edge in the XRT line integral over HxxDg1BmMon ('xrt_line_over_hxx')
             f.python('s4_ratio', [('tot', FLOAT, O(n, 'tot')), ('hxx', FLOAT, O(a.hxx)), ('key', FLOAT, O('cal_key', 'key_e'))],
                      [('key_e', FLOAT), ('ratio', FLOAT)], node_text('s4_ratio.py'), col=1, label='S4 ratio')
             m4, c4 = f.mean_vs_scan('s4_bins', O('s4_ratio', 'key_e'), [O('s4_ratio', 'ratio')], col=2)
             f.python('s4_edge', [('bins', A1, O(m4, 'Bins')), ('ratio', A1, O(m4, c4[0]))],
-                     [('x', A1), ('mu', A1), ('dmu', A1), ('summary', ANY)], node_text('edge_fit.py'), col=3,
+                     [('x', A1), ('mu', A1), ('dmu', A1), ('summary', ANY)], node_text('edge_fit.py', {'axis': e_axis(a)}), col=3,
                      label='S4 foil edge')
             f.line_plot('C4 S4 edge', [(O('s4_edge', 'x'), O('s4_edge', 'mu')), (O('s4_edge', 'x'), O('s4_edge', 'dmu'))],
-                        col=4, label="C4 (S4) 'xrt_line_over_hxx': -ln(XRT line / HxxDg1BmMon) and derivative vs E_dccm")
+                        col=4, label="C4 (S4) 'xrt_line_over_hxx': -ln(XRT line / HxxDg1BmMon) and derivative vs %s" % e_axis(a))
             f.objview('C4 S4 offset', O('s4_edge', 'summary'), col=4, label='C4 inflection, DCCM offset = 7111.2 - E')
     if a.jf != 'none':        # C14: the one optional decimated image (one Jungfrau module), for the Rowland ROI
         f.source(a.jf, A3)
@@ -268,7 +296,8 @@ GRAPHS = {'core': g_core, 'subscan': g_subscan, 'cal': g_cal, 'prod': g_prod, 't
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for k, v in DEFAULTS.items():
-        ap.add_argument('--' + k.replace('_', '-'), dest=k, default=v, type=type(v) if v != '' else str)
+        ch = {'dccm_energy': ('th1', 'sp')}.get(k)
+        ap.add_argument('--' + k.replace('_', '-'), dest=k, default=v, type=type(v) if v != '' else str, choices=ch)
     ap.add_argument('--out', default=os.path.join(HERE, 'graphs'))
     ap.add_argument('--only', default='', help='comma list of graph names')
     a = ap.parse_args(argv)

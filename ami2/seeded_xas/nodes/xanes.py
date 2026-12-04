@@ -9,7 +9,7 @@ import numpy as np
 
 PARAMS = {'pre': (7085.0, 7109.0), 'post': (7140.0, 7160.0), 'e_jump': 7150.0, 'n_sigma': 10.0,
           'ref_frac': 0.5, 'step_sigma': 4.0, 'step_excl': (7108.0, 7125.0), 'infl': (7105.0, 7125.0),
-          'noise': (7110.0, 7130.0)}
+          'noise': (7110.0, 7130.0), 'axis': 'E_dccm'}
 NAN = float('nan')
 
 
@@ -77,8 +77,8 @@ def spectrum(bins, roi, dg2, dg1, c):
         mu2 = np.where(dg2 > 0, roi / dg2, np.nan)
         mu1 = np.where(dg1 > 0, roi / dg1, np.nan)
     off = _f(c.get('dccm_offset_eV'))
-    axis = 'E_real (DCCM setpoint + offset %.3f eV, shift %s)' % (off, c.get('shift_id', '?')) \
-        if np.isfinite(off) else 'E_dccm (DCCM offset missing: before S4)'
+    axis = '%s + DCCM offset %.3f eV (shift %s)' % (PARAMS['axis'], off, c.get('shift_id', '?')) \
+        if np.isfinite(off) else '%s (DCCM offset missing: before S4)' % PARAMS['axis']
     e = bins + (off if np.isfinite(off) else 0.0)
     i0 = int(_f(c.get('i0_mon_code', 3))) if np.isfinite(_f(c.get('i0_mon_code', 3))) else 3
     prim, alt = (mu1, mu2) if i0 == 2 else (mu2, mu1)

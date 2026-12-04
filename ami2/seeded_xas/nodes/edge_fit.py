@@ -5,7 +5,7 @@
 # Outputs: x (E_dccm), y (normalized absorbance -ln(ratio)), dy (derivative), summary (dict).
 import numpy as np
 
-PARAMS = {'e_ref': 7111.2, 'window': (7100.0, 7125.0)}
+PARAMS = {'e_ref': 7111.2, 'window': (7100.0, 7125.0), 'axis': 'E_dccm'}
 NAN = float('nan')
 
 
@@ -59,7 +59,7 @@ class EventProcessor():
         e, mu = e[o], mu[o]
         x, de = inflection(e, mu)
         off = PARAMS['e_ref'] - x if np.isfinite(x) else NAN
-        summ = {'norm': 'xrt_line_over_hxx', 'first inflection E_dccm (eV)': x,
+        summ = {'norm': 'xrt_line_over_hxx', 'axis': PARAMS['axis'], 'first inflection (eV, axis)': x,
                 'DCCM offset = 7111.2 - E_infl (eV)': off, 'points': int(len(e)),
                 'note': 'value of record comes from hutch python / ARP (x.cal_accept), AMI is the live view'}
         return e, mu, np.asarray(de, float), summ

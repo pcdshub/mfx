@@ -5,7 +5,7 @@
 # Outputs: x (E_dccm), y (centroid px), coef float64[deg+1] (lowest order first), summary.
 import numpy as np
 
-PARAMS = {'deg': 1, 'name': 'XRT'}
+PARAMS = {'deg': 1, 'name': 'XRT', 'axis': 'E_dccm'}
 NAN = float('nan')
 
 
@@ -39,6 +39,6 @@ class EventProcessor():
             rms = float(np.std(e[g] - np.polyval(cf, px[g])))
             coef = cf[::-1].astype(float)
         seeded = c.get('beam_mode_code') == 1
-        summ = {'map': PARAMS['name'], 'coef (E_dccm = sum c_i px^i)': coef.tolist(), 'resid rms eV': rms,
+        summ = {'map': PARAMS['name'], 'axis': PARAMS['axis'], 'coef (E_dccm = sum c_i px^i)': coef.tolist(), 'resid rms eV': rms,
                 'points': int(g.sum()), 'beam': 'seeded beam: not a map (02 5.6)' if seeded else 'SASE'}
         return e[o], px[o], coef, summ

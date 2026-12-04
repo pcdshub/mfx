@@ -33,8 +33,9 @@ from the AMI workers is confirmed.
   of means monitor/gasdet per sub-step after the label guards (first 0.5 s and last 1/f_arch s dropped) and
   the shot chain. Summary: `seq`, centre (request value, eV), `ok`, fewest shots per sub-step, hutch centre
   (the dwell request) and AMI - hutch (last, rms, max, n).
-- **P1 XANES**: per DCCM setpoint mean(ROI)/mean(I0); energy = setpoint + DCCM offset of this shift (title
-  says E_dccm before S4). Shot chain: DCCM settled (|rbv - sp| < 0.05 eV), gasdet > gd_min_mJ, I0 > 0.
+- **P1 XANES**: per E_dccm bin mean(ROI)/mean(I0); energy = E_dccm + DCCM offset of this shift (title
+  says E_dccm before S4). Shot chain: DCCM settled (node `dccm_e`, see `--dccm-energy`), gasdet > gd_min_mJ,
+  I0 > 0. E_dccm comes from node `dccm_e` in every graph (TH1 by default; the Ophyd energy PVs are stale).
 - **E1 checks**: check 6 jump (mean mu 7140-7160 minus pre-edge line at 7150; sigma = rms of the line over
   7085-7109) >= 10 sigma, or >= 50 % of `acceptance_ref_jump` once that key is in; check 7 no step > 4 sigma
   outside 7108-7125 eV. The inflection is a record, never a gate. `x.xanes()` decides on hutch python's
@@ -56,7 +57,10 @@ computed, the rest NaN). Heartbeat PVs are automatic. No Caput/Pvput node anywhe
 `python ami2/seeded_xas/make_graphs.py --help`. Examples: `--jf-roi 18,100,160,0,1024` (module, row0, row1,
 col0, col1), `--jf-bkg ...`, `--seer-roi 0,704,0,768`, `--xrt <zyla alias>:raw:image`, `--vern vern_set
 --kset k_set --dccm-sp dccm_sp --dccm-rbv dccm_rbv` (03 0.2 names once the December epicsArch has them),
-`--f-arch 2` (measured epicsArch rate). A source given as `none` drops its items. On shift, the ROI can also
+`--f-arch 2` (measured epicsArch rate).
+`--dccm-energy th1` (default) bins on E_dccm from `--dccm-th1 DCCM_th1` (TH1.RBV, Si(111) d = 3.13560 A,
+axis "E_dccm from TH1 (uncal.)", 0.05 eV bins, settled = < 0.05 eV change between consecutive epicsArch
+samples); `--dccm-energy sp` uses `--dccm-sp`/`--dccm-rbv` (default `dccm_sp`/`dccm_rbv`, keV if < 100). A source given as `none` drops its items. On shift, the ROI can also
 be edited in the `jf_roi` node's `PARAMS` line between runs. Rerun the generator after editing `nodes/*.py`;
 `tests/test_nodes.py` fails if the committed `.fc` files are stale.
 

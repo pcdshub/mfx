@@ -5,6 +5,7 @@
 # Outputs: x (E_dccm, NaN between K traces), y (T), table float64[n x 3] flattened (K, centre, offset), summary.
 import numpy as np
 
+PARAMS = {'axis': 'E_dccm'}
 NAN = float('nan')
 
 
@@ -55,7 +56,7 @@ class EventProcessor():
             xs += list(e) + [NAN]
             ys += list(v) + [NAN]
         tab = np.array([[k, c, off] for k, c, off, _, _ in res], float).ravel()
-        summ = {'axis': 'E_dccm (S7 runs before S4)', 'traces': len(res),
+        summ = {'axis': PARAMS['axis'] + ' (S7 runs before S4)', 'traces': len(res),
                 'K request -> SASE centre (DCCM axis), K offset': {('%.1f' % k): (round(c, 2), round(off, 2))
                                                                 for k, c, off, _, _ in res}}
         return np.array(xs, float), np.array(ys, float), tab, summ
