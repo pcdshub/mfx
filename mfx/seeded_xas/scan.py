@@ -48,6 +48,7 @@ XANES_K_CENTER_EV = 7122.0
 K_WINDOW_HALF_EV = 40.0
 K_APPROACH_EV = 5.0
 DCCM_APPROACH_EV = 2.0
+DCCM_MIN_MOVE_EV = 0.05            # smaller DCCM moves are skipped (review M1)
 SENTINEL_EV = (7100.0, 7117.0, 7140.0)
 SENTINEL_MISS_EV = 0.2
 PLAN_S_PER_POINT = {'full': 13.0, 'map': 6.0, 'ami': 18.0, 'sase': 6.0}
@@ -781,11 +782,16 @@ class ScanEngine:
         d = self.devices
         cur = d.dccm_setpoint_eV()
         targets = []
-        if approach or (math.isfinite(cur) and e_sp < cur - 1e-6):
+        if approach or (math.isfinite(cur) and e_sp < cur - DCCM_MIN_MOVE_EV):
             targets.append((e_sp - DCCM_APPROACH_EV, 'approach'))
         targets.append((e_sp, ''))
         last = None
         for tgt, note in targets:
+            cur = d.dccm_setpoint_eV()
+            if note != 'approach' and math.isfinite(cur) and abs(tgt - cur) < DCCM_MIN_MOVE_EV:
+                # M1: zero-length move (one-point runs, E1 with the DCCM OUT): no PLC handshake
+                last = self._no_move(tgt, point, e_real)
+                continue
             self._check_in()
             try:
                 mv = d.move_dccm(tgt, timeout=self.profile.dccm_move_timeout_s)
@@ -801,6 +807,16 @@ class ScanEngine:
                      subscan_flag=flag or None, note=note)
             last = mv
         return last
+
+    def _no_move(self, tgt: float, point: int, e_real: Optional[float]) -> Dict[str, Any]:
+        """``dccm_move`` row with note ``no_move``; the DCCM is not commanded."""
+        d, p = self.devices, self.profile
+        t = self.clock.time()
+        rbv, rbv2 = d.dccm_rbv_eV()
+        self.row('dccm_move', point=point, e_real_eV=e_real, dccm_sp_eV=tgt, dccm_rbv_eV=rbv,
+                 dccm2_rbv_eV=rbv2, t_move_start=t, t_settled=t, note='no_move')
+        return dict(t_move_start=t, t_done=t, t_settled=t, settled=True, rbv_eV=rbv, rbv2_eV=rbv2,
+                    no_move=True)
 
     # -- main ----------------------------------------------------------------
     def _scan_id(self, plan: ScanPlan) -> str:
@@ -1000,7 +1016,13 @@ class ScanEngine:
                 e_real = spec.e_real
                 e_sp = spec.e_dccm if spec.e_dccm is not None else e_real - plan.dccm_offset_eV
                 approach = (i == 0 and plan.approach_first) or (prev_e_sp is not None and e_sp < prev_e_sp)
-                mv = self.move_dccm(e_sp, point=i, e_real=e_real, approach=approach)
+                if e_real is None and spec.request == 'none' and not plan.require_dccm_in \
+                        and d.dccm_state() != 'IN':
+                    # M1: one-point run at the current DCCM energy with the DCCM not IN (E1,
+                    # rowland OUT): the DCCM is never commanded
+                    mv = self._no_move(e_sp, i, e_real)
+                else:
+                    mv = self.move_dccm(e_sp, point=i, e_real=e_real, approach=approach)
                 t_moved = clk.time()
                 prev_e_sp = e_sp
                 mode = point_mode(plan, spec)

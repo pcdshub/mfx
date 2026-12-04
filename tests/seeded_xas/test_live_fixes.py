@@ -115,3 +115,30 @@ def test_m2_connection_timeout_and_dead_cache():
     assert ep.calls[-1][0] == 'put' and ep.calls[-1][3] <= 1.0
     with pytest.raises(DeviceError):                  # MINOR 3: a negative caput return is a failure
         ca.put('BADPUT:PV', 1)
+
+
+# ---------------------------------------------------------------- M1
+
+def test_m1_e1_with_dccm_out_never_moves_dccm(tmp_path):
+    s = _session(tmp_path, dccm='OUT')
+    n0 = len(_moves(s.dev))
+    r = steps.e1_pink_foil(s)
+    assert r.passed, r.text
+    assert len(_moves(s.dev)) == n0
+    from mfx.seeded_xas import scan as sc
+    rows = sc.read_points(s.engine.record.csv_path)
+    dm = [x for x in rows if x['kind'] == 'dccm_move']
+    assert dm and all(x['note'] == 'no_move' for x in dm)
+
+
+def test_m1_small_engine_move_skipped(tmp_path):
+    s = _session(tmp_path, dccm='IN')
+    sp = s.dev.dccm_setpoint_eV()
+    e = s.engine
+    e.plan = type('P', (), {'require_dccm_in': True})()
+    e.row = lambda *a, **k: None
+    n0 = len(_moves(s.dev))
+    mv = e.move_dccm(sp + 0.01)
+    assert mv.get('no_move') and len(_moves(s.dev)) == n0
+    e.move_dccm(sp + 1.0)
+    assert len(_moves(s.dev)) == n0 + 1
