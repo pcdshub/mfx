@@ -348,3 +348,41 @@ def test_m7_old_align_lenses_refused_with_dccm_in(tmp_path, monkeypatch):
         steps._align(_fake_live_s(tmp_path), (4,), 'ring', None, True)
     steps._align(_fake_live_s(tmp_path), (4,), 'ring', None, False)     # pink: old signature OK
     assert calls == [1]
+
+
+# ---------------------------------------------------------------- M8
+
+def test_m8_filter_motor_mode(tmp_path):
+    from mfx.seeded_xas import scan as sc
+    s = _session(tmp_path, dccm='OUT')
+    assert s.profile.xrt_filter_pv is None
+    s.engine.plan = None
+    s.engine.row = lambda *a, **k: rows.append((a, k))
+    rows = []
+    assert s.engine.filter_move(87.0) is True
+    w = [x for x in s.dev.writes if x.get('target') == 'STEP:XRT1:446:MOTR']
+    assert w and w[-1]['value'] == 87.0
+    assert abs(s.dev.get('STEP:XRT1:446:MOTR.RBV') - 87.0) < 0.1
+    assert rows[-1][1]['xrt_foil'] == 'in'
+    assert s.engine.filter_move(0.0) and rows[-1][1]['xrt_foil'] == 'out'
+    assert s.engine.filter_move('not-a-number') is False
+
+
+def test_m8_profile_set_accepts_degrees_and_e1_runs(tmp_path):
+    s = _session(tmp_path, dccm='OUT')
+    s.profile = s.profile.with_changes(xrt_fe_foil_position=45.5, xrt_foil_out_position=1.25)
+    s.dev.profile = s.profile
+    s.engine.profile = s.profile
+    r = steps.e1_pink_foil(s)
+    assert r.passed, r.text
+    vals = [x['value'] for x in s.dev.writes if x.get('target') == 'STEP:XRT1:446:MOTR']
+    assert 45.5 in vals and vals[-1] == 1.25
+
+
+def test_m8_string_mode_still_works(tmp_path):
+    dev = Devices.simulated('nominal', dccm='OUT', profile=P.with_changes(xrt_filter_pv='XRT:HXS:FILTER'))
+    assert dev.profile.xrt_fe_foil_position == 'Fe'
+    from mfx.seeded_xas import scan as sc
+    eng = sc.ScanEngine(dev, tmp_path / 'sh', 'DRYRUN20261204', print_fn=lambda *a, **k: None)
+    eng.row = lambda *a, **k: None
+    assert eng.filter_move('Fe') is True

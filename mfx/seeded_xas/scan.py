@@ -531,6 +531,21 @@ class PointsRecord:
         return out
 
 
+def _fnum(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float('nan')
+
+
+def _same_pos(a, b, motor: bool, tol: float) -> bool:
+    if a is None or b is None:
+        return False
+    if motor:
+        return abs(_fnum(a) - _fnum(b)) < tol
+    return str(a) == str(b)
+
+
 def label_stem(label) -> str:
     """File stem of a run label: ``run<NNNN>`` for a run number, else the label itself."""
     return f"run{int(label):04d}" if isinstance(label, int) else str(label)
@@ -858,22 +873,42 @@ class ScanEngine:
         rd['t_dwell_start'], rd['t_dwell_end'] = t0, t1
         return rd
 
-    def filter_move(self, position: str, timeout: float = 30.0, point: int = -1) -> bool:
+    def filter_move(self, position, timeout: Optional[float] = None, point: int = -1) -> bool:
         """XRT filter wheel move (E1, S4) with a ``filter`` row; True when the readback
-        reached ``position`` within ``timeout``."""
+        reached ``position`` within ``timeout`` (30 s).
+
+        Motor mode (``xrt_filter_pv`` None, review M8): ``position`` in degrees, written
+        to ``<xrt_filter_motor>:MOTR``, done when ``|:MOTR.RBV - position| <
+        xrt_filter_tol_deg``. String mode (``xrt_filter_pv`` named): the position name
+        is written to that PV and read back."""
         d, p = self.devices, self.profile
+        timeout = p.xrt_filter_timeout_s if timeout is None else float(timeout)
         t0 = self.clock.time()
-        d.put(p.xrt_filter_pv, position, wait=False)
-        ok = False
-        while self.clock.time() - t0 < timeout:
-            if str(d.get(p.xrt_filter_pv)) == str(position):
-                ok = True
-                break
-            self.clock.sleep(0.2)
-        foil = 'in' if position == p.xrt_fe_foil_position else 'out'
+        ok, err = False, ''
+        motor = not p.xrt_filter_pv
+        try:
+            if motor:
+                target = float(position)
+                sp = f"{p.xrt_filter_motor}:MOTR"
+                d.put(sp, target, wait=False)
+                done = lambda: abs(_fnum(d.get(sp + '.RBV')) - target) < p.xrt_filter_tol_deg  # noqa: E731
+            else:
+                d.put(p.xrt_filter_pv, position, wait=False)
+                done = lambda: str(d.get(p.xrt_filter_pv)) == str(position)  # noqa: E731
+            while self.clock.time() - t0 < timeout:
+                if done():
+                    ok = True
+                    break
+                self.clock.sleep(0.2)
+        except (TypeError, ValueError) as e:
+            err = f"bad filter position {position!r}: {e}"
+        except Exception as e:
+            err = f"filter write failed: {type(e).__name__}: {e}"
+        foil = 'in' if _same_pos(position, p.xrt_fe_foil_position, motor, p.xrt_filter_tol_deg) else 'out'
         self._ctx['xrt_foil'] = foil
+        unit = ' deg' if motor else ''
         self.row('filter', point=point, t_move_start=t0, t_settled=self.clock.time() if ok else None,
-                 xrt_foil=foil, note='' if ok else f"filter not at {position} after {timeout:g} s")
+                 xrt_foil=foil, note='' if ok else (err or f"filter not at {position}{unit} after {timeout:g} s"))
         return ok
 
     # -- moves ---------------------------------------------------------------

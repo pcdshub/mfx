@@ -373,10 +373,11 @@ class Devices:
         from .sim import SimClock, SimWorld
         prof = profile or MFX_PROFILE
         fill = {}
+        motor = not prof.xrt_filter_pv            # motor mode: degrees on STEP:XRT1:446 (M8)
         if prof.xrt_fe_foil_position is None:
-            fill['xrt_fe_foil_position'] = 'Fe'
+            fill['xrt_fe_foil_position'] = 87.0 if motor else 'Fe'
         if prof.xrt_foil_out_position is None:
-            fill['xrt_foil_out_position'] = 'OUT'
+            fill['xrt_foil_out_position'] = 0.0 if motor else 'OUT'
         if prof.ami_subscan_center_pv is None:
             base = 'SIM:AMI:ana:subscan:data:'
             fill.update(ami_subscan_center_pv=base + 'subscan_center',

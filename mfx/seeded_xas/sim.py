@@ -325,8 +325,12 @@ class SimWorld:
         for name, (xpv, ypv) in p.wave8_xy_pvs.items():
             if pv in (xpv, ypv):
                 return self.position(name, 'x' if pv == xpv else 'y')
-        if pv == p.xrt_filter_pv:
+        if p.xrt_filter_pv and pv == p.xrt_filter_pv:
             return self.xrt.filter_position(t)
+        if pv == p.xrt_filter_motor + ':MOTR.RBV':
+            return self.xrt.filter_rbv_deg(t)
+        if pv == p.xrt_filter_motor + ':MOTR':
+            return self.xrt.filter_sp_deg()
         if pv in p.xrt_motors.values():
             return self.xrt.motor(pv)
         if pv == p.xrt_max_pv:
@@ -366,8 +370,10 @@ class SimWorld:
         for ax, m in self.seer.items():
             if pv in (m.pvname, m.pvname + '.VAL'):
                 return m.mv(value)
-        if pv == p.xrt_filter_pv:
+        if p.xrt_filter_pv and pv == p.xrt_filter_pv:
             return self.xrt.filter_move(value, wait=wait)
+        if pv in (p.xrt_filter_motor + ':MOTR', p.xrt_filter_motor + ':MOTR.VAL'):
+            return self.xrt.filter_move(float(value), wait=wait)
         if pv in p.xrt_motors.values():
             return self.xrt.set_motor(pv, value)
         self.log_write(pv, value, 'put')
@@ -879,7 +885,8 @@ class SimXRT:
         self.world = world
         self.motors = {pv: 0.0 for pv in world.profile.xrt_motors.values()}
         self._filter = 'OUT'
-        self._filter_target = 'OUT'
+        self._filter_target = 0.0 if not world.profile.xrt_filter_pv else 'OUT'
+        self._filter_prev_deg = 0.0
         self._filter_t = -1e18
         self.parked_eV = world.profile.xrt_park_eV
 
@@ -906,16 +913,42 @@ class SimXRT:
         t = self.world.now() if t is None else t
         return self._filter_target if t >= self._filter_t + 3.0 else 'MOVING'
 
+    def _motor_mode(self) -> bool:
+        return not self.world.profile.xrt_filter_pv
+
+    def filter_sp_deg(self) -> float:
+        try:
+            return float(self._filter_target)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def filter_rbv_deg(self, t=None) -> float:
+        """STEP:XRT1:446:MOTR.RBV: the previous angle until the 3 s move is over."""
+        t = self.world.now() if t is None else t
+        if t >= self._filter_t + 3.0:
+            return self.filter_sp_deg()
+        return float(self._filter_prev_deg)
+
     def filter_move(self, value, wait=True):
         w = self.world
-        w.log_write(w.profile.xrt_filter_pv, value, 'motor')
-        self._filter_target = str(value)
+        p = w.profile
+        target = p.xrt_filter_pv if p.xrt_filter_pv else p.xrt_filter_motor + ':MOTR'
+        w.log_write(target, value, 'motor')
+        self._filter_prev_deg = self.filter_rbv_deg()
+        self._filter_target = value if isinstance(value, float) else str(value)
         self._filter_t = w.now()
         if wait:
             w.clock.sleep(3.0)
 
     def foil_in(self) -> bool:
-        fe = self.world.profile.xrt_fe_foil_position or 'Fe'
+        p = self.world.profile
+        if self._motor_mode():
+            fe = p.xrt_fe_foil_position
+            try:
+                return abs(self.filter_rbv_deg() - float(fe if fe is not None else 87.0)) < p.xrt_filter_tol_deg
+            except (TypeError, ValueError):
+                return False
+        fe = p.xrt_fe_foil_position or 'Fe'
         return self.filter_position() == fe
 
 

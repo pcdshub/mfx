@@ -165,7 +165,7 @@ def test_monitors_attenuator_lens_and_foil_branch():
     w.clock.sleep(2)
     assert w.monitor_value('DG2', w.now()) == pytest.approx(0.196 * dg2, rel=1e-6)
     # Fe foil in the XRT branch: HXX/DG1 see no edge, the Zyla line does (D72)
-    w.xrt.filter_move('Fe')
+    w.xrt.filter_move(87.0)                     # motor mode: degrees (review M8)
     assert w.monitor_value('HXX', w.now()) == pytest.approx(hxx, rel=1e-6)
     assert w.zyla.read(1)['total'] < 0.9 * 1e6 * w.transmission(w.now()) * w.gd(w.now())
 

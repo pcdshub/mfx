@@ -24,7 +24,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 # ---------------------------------------------------------------------------
 # 3.1 identity, storage, DAQ, eLog
@@ -182,10 +182,15 @@ class XRTProfile:
     # CONFIRMED (archiver), read only
     xrt_exposure_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
         'exposure_s': 'XRT:ZYLA:CAM:01:AcquireTime_RBV', 'gain': 'XRT:ZYLA:CAM:01:Gain_RBV'})
-    xrt_filter_pv: str = 'XRT:HXS:FILTER'                 # N3 (filter wheel = XRT arm)
+    # Filter wheel (review M8): XRT:HXS:FILTER is not known to exist; the wheel is the motor
+    # STEP:XRT1:446 (:MOTR setpoint, :MOTR.RBV readback, degrees). xrt_filter_pv None = motor
+    # mode (positions are numbers, degrees); a named PV = string mode (positions are its enum names).
+    xrt_filter_pv: Optional[str] = None
     xrt_filter_motor: str = 'STEP:XRT1:446'
-    xrt_fe_foil_position: Optional[str] = None            # to confirm (Tier 1)
-    xrt_foil_out_position: Optional[str] = None           # to confirm (Tier 1)
+    xrt_filter_tol_deg: float = 0.1
+    xrt_filter_timeout_s: float = 30.0
+    xrt_fe_foil_position: Optional[Union[float, str]] = None   # deg (motor mode), to confirm (Tier 1)
+    xrt_foil_out_position: Optional[Union[float, str]] = None  # deg (motor mode), to confirm (Tier 1)
     xrt_foil_location: str = 'branch'                     # DECIDED (D72); record only
     xrt_park_eV: float = 7122.5                           # ASSUMED
     xrt_crystal_offset_deg: float = -1.3                  # starting guess only (D5)

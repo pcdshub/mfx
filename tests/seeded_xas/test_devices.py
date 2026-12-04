@@ -165,7 +165,7 @@ def test_mean_result_no_beam():
 def test_simulated_devices_fill_sim_profile():
     dev = sim()
     assert not dev.live and dev.world is not None
-    assert dev.profile.xrt_fe_foil_position == 'Fe'
+    assert dev.profile.xrt_fe_foil_position == 87.0 and dev.profile.xrt_foil_out_position == 0.0
     assert dev.profile.ami_subscan_seq_pv.startswith('SIM:AMI')
     assert dev.writes is dev.world.writes
     with pytest.raises(InterlockError):

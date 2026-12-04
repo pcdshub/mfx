@@ -104,8 +104,9 @@ for _pv in ('IOC:IN20:EV01:BYKIK_ABTPRD', 'IOC:IN20:EV01:BYKIK_ABTACT',
 for _n in ('441', '442', '443', '444', '446', '447'):
     _add('1.7', f'STEP:XRT1:{_n}:MOTR.RBV', None, WARN, 'XRT arm RBV')
 _add('1.7', 'XRT:HXS:TRNS.SEVR', None, WARN, 'XRT rollback severity')
-_add('1.7', 'XRT:HXS:FILTER', None, WARN, 'existence UNKNOWN (Step 0 s.7); fill xrt_fe_foil_position / '
-     'xrt_foil_out_position from its enum strings if it connects')
+_add('1.7', 'XRT:HXS:FILTER', None, WARN, 'existence UNKNOWN (Step 0 s.7); default is motor mode on '
+     'STEP:XRT1:446:MOTR (xrt_filter_pv=None): fill xrt_fe_foil_position / xrt_foil_out_position in degrees; '
+     'only if this PV connects may x.profile_set(xrt_filter_pv=...) select string mode')
 for _s in ('Acquire', 'AcquireTime_RBV', 'Gain_RBV', 'ArrayCounter_RBV', 'Stats1:MaxValue_RBV',
            'Stats1:Total_RBV'):
     _add('1.7', f'XRT:ZYLA:CAM:01:{_s}', None, WARN, 'Zyla')

@@ -114,7 +114,7 @@ _CHECK_PRE = """Pre-shift checklist (short form of plan section 2):
  [ ] fallback environment only by the D57 rule (shift lead, logged)
  [ ] x.status() clean; shift id 20261204N (else x.set_shift('20261204N')); deadline 00:00 shown
  [ ] OPEN parameters: IP camera Inline_Alvium = MFX:ALV:09 (scale px only), Rowland C6 motors MFX:SPEC:C6:X/ROT/TILT
- [ ] XRT filter wheel Fe foil position known: x.profile_set(xrt_fe_foil_position='<name>', xrt_foil_out_position='<name>')
+ [ ] XRT filter wheel STEP:XRT1:446:MOTR.RBV read; Fe foil / out angles known (deg): x.profile_set(xrt_fe_foil_position=<deg>, xrt_foil_out_position=<deg>)
  [ ] DG1/DG2 monitor PVs MFX:DG?:W8:01:SUM live (D24 question to the PI)
  [ ] results folder writable (x.status() prints which candidate is used); kinit
  [ ] x.dry_run() PASS
@@ -374,7 +374,9 @@ class User:
         show('vernier limit / range', lambda: f"{g(p.vernier_limit_pv)} / {g(p.scan_range_pv)}")
         show('DCCM state / energy', lambda: f"{d.dccm_state()} / {d.dccm_rbv_eV()} eV")
         show('DCCM PLC State/Done/Error', lambda: f"{g(p.dccm_plc_state)} / {g(p.dccm_done)} / {g(p.dccm_error)}")
-        show('XRT arm / filter', lambda: f"{steps._xrt_rbv(self._session())} / {g(p.xrt_filter_pv)}")
+        show('XRT arm / filter', lambda: f"{steps._xrt_rbv(self._session())} / " + (
+            f"{p.xrt_filter_pv} {g(p.xrt_filter_pv)}" if p.xrt_filter_pv else
+            f"{p.xrt_filter_motor}:MOTR.RBV {g(p.xrt_filter_motor + ':MOTR.RBV')} deg"))
         show('Zyla exposure / gain', lambda: f"{g(p.xrt_exposure_pvs['exposure_s'])} / {g(p.xrt_exposure_pvs['gain'])}")
         show('TFS lenses / stage', lambda: f"{steps._lenses_in(self._session())} / {g(p.tfs_stage_pv + '.RBV')}")
         show('D75 PP_BLOCK', lambda: _pp(steps._pp_block_markers(self._session())))

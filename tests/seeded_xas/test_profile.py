@@ -34,7 +34,7 @@ def test_pv_table_3_10():
     assert P.gas_detector_pv == 'GDET:FEE1:241:ENRC' and P.gd_min_mJ == 0.02
     assert P.never_use == 'MFX:DG1:BMMON:SUM'
     assert P.never_use not in P.throughput_monitors.values()
-    assert P.xrt_filter_pv == 'XRT:HXS:FILTER' and P.xrt_foil_location == 'branch'
+    assert P.xrt_filter_pv is None and P.xrt_filter_motor == 'STEP:XRT1:446' and P.xrt_foil_location == 'branch'
     assert P.xrt_park_eV == 7122.5 and P.xrt_window_eV == (7085.0, 7160.0)
     assert P.tfs_lenses_xanes == (4, 5, 6)
     assert P.seer['crystal'] == 'Ge(620)' and P.seer_crystal_motors == ()
