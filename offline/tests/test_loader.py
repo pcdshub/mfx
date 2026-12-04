@@ -27,7 +27,8 @@ def run(tmp_path, name='xanes_full', delta=0.03, shift_id=None, results=None, **
 
 def test_every_row_kind_and_column_parsed():
     scan, _ = IO.p1()
-    for name in ('xanes_full', 'xanes_map', 'sase'):
+    for name in ('xanes_full', 'xanes_map', 'sase', 'acceptance_seeded_start', 'acceptance_sase_end',
+                 's4_dccm_foil_end'):
         rows = IO.read_points_csv(SAMPLES / name / 'run0101_points.csv')
         assert set(rows[0]) == set(scan.POINTS_COLUMNS)
         assert {r['kind'] for r in rows} <= set(scan.ROW_KINDS)
@@ -304,3 +305,14 @@ def test_latency_full_scan(tmp_path):
     rd = run(tmp_path)
     assert rd.shots['n'] > 80000
     assert rd.timing['total'] < 30
+
+
+@pytest.mark.parametrize('name,key,first', [
+    ('acceptance_seeded_start', 'acceptance:seeded:start', 'PA-D4'),
+    ('acceptance_sase_end', 'acceptance:sase:end', 'PA-D4S'),
+    ('s4_dccm_foil_end', 's4_dccm_foil:end', 'PA-S4e')])
+def test_variants_dispatch(tmp_path, name, key, first):
+    rd = run(tmp_path, name=name)
+    assert rd.dispatch_key == key and rd.analyses[0] == first
+    assert 'unknown_method' not in rd.tags and 'kind_scan_id_mismatch' not in rd.tags
+    assert rd.clock['delta_s'] is not None

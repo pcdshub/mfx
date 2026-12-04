@@ -101,7 +101,10 @@ def main(argv=None):
     out = Path(a.out or f'/sdf/data/lcls/ds/mfx/{exp}/hdf5/smalldata')
     fname = out / f'{exp}_Run{a.run:04d}.h5'
     smd = ds.smalldata(filename=str(fname), batch_size=a.batch)
-    run = next(ds.runs())
+    run = next(ds.runs(), None)
+    if run is None or not hasattr(run, 'detnames'):      # SRV ranks get a NullRun
+        smd.done()
+        return
     names = set(run.detnames)
 
     def det(n):
