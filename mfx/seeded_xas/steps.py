@@ -407,7 +407,12 @@ def _one_point(s: Session, kind: str, e_real: Optional[float], dwell: float, hoo
                require_in=True, **kw):
     """One-point scan (one DAQ run): DCCM to e_real (or where it is), request per settings."""
     if e_real is None:
-        pt = PointSpec(e_dccm=s.dev.dccm_setpoint_eV(), dwell_s=dwell, request='none')
+        sp = s.dev.dccm_setpoint_eV()
+        if not _fin(sp):
+            sp = s.dev.dccm_rbv_eV()[0]
+        if not _fin(sp):
+            raise StepError("DCCM energy setpoint and readback unreadable: refused (no DCCM move to an unknown energy)")
+        pt = PointSpec(e_dccm=float(sp), dwell_s=dwell, request='none')
         kw.setdefault('approach_first', False)
     else:
         pt = PointSpec(e_real=float(e_real), dwell_s=dwell)
@@ -940,11 +945,11 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
         raise StepError("not confirmed")
     T0 = _att_warn(s)
     rdes0 = _f(d.get(p.att_mfx_rdes_pv))
-    try:
-        d.tfs.remove_all()
-    except Exception as e:
-        s.print(f"WARNING remove_all: {e!r}")
-    t_out = _ratio_dg2_dg1(s, 10.0)
+    # no lens move here: align_lenses takes the lenses out itself, behind the pulse picker (D75);
+    # the lenses-out DG2/DG1 reference needs the lenses out already (S1 runs lenses out)
+    t_out = _ratio_dg2_dg1(s, 10.0) if not _lenses_in(s) else float('nan')
+    if not _fin(t_out):
+        s.print("NOTE lenses in at the start: T_meas needs a lenses-out reading; not measured")
     tw = s.now()
     try:
         zip_path = _align(s, lenses, method, write_in_set, True)
