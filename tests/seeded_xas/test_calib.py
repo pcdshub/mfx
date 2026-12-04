@@ -163,7 +163,7 @@ def test_schema_refusals_never_forceable(tmp_path):
     with pytest.raises(CalibError, match='sigma'):
         rec.propose('dccm_offset', 1.0, 'eV', method={}, runs=[])
     with pytest.raises(CalibError, match='unknown constant'):
-        rec.propose('tchk_map', 1.0, 'eV', sigma=0.1)
+        rec.propose('old_window_map', 1.0, 'eV', sigma=0.1)
     # a hand-broken pending entry is refused at accept even with force
     propose_dccm(rec)
     del rec.data['pending']['dccm_offset']['unit']
@@ -221,7 +221,7 @@ def test_validator_catches_schema_errors(tmp_path):
     del bad['schema_version']
     assert any('schema_version' in p for p in validate(bad))
     bad = json.loads(json.dumps(good))
-    bad['tchk'] = {}
+    bad['bogus_block'] = {}
     assert any('unknown block' in p for p in validate(bad))
     bad = json.loads(json.dumps(good))
     del bad['ledger']['dccm_offset'][0]['unit']
@@ -233,7 +233,7 @@ def test_validator_catches_schema_errors(tmp_path):
     bad['ledger']['dccm_offset'][0]['t_utc'] = '2026-12-04 19:00'
     assert any('ISO' in p for p in validate(bad))
     bad = json.loads(json.dumps(good))
-    bad['events'].append({'t_utc': '2026-12-05T01:00:00Z', 'type': 'tchk', 'detail': {}})
+    bad['events'].append({'t_utc': '2026-12-05T01:00:00Z', 'type': 'bogus', 'detail': {}})
     assert any('unknown type' in p for p in validate(bad))
     bad = json.loads(json.dumps(good))
     bad['shift_id'] = '2026-12-04'
@@ -266,7 +266,7 @@ def test_log_dark_and_lag(tmp_path):
     assert rec.data['jungfrau']['pedestal_run'] == 7
     assert calib.parse_log_note('dark Zyla run 9') == ('dark', {'detector': 'Zyla', 'run': 9})
     with pytest.raises(ValueError):
-        rec.event('tchk')
+        rec.event('bogus')
 
 
 def test_settings_defaults_restore_and_log(tmp_path):

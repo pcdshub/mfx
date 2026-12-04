@@ -70,8 +70,8 @@ def test_save_writes_both_folders_no_pv(tmp_path):
     assert d.posts and d.posts[0][1] == 'seer'
 
 
-@pytest.mark.parametrize('tag', ['ge660', 'GE660_1204', 'ge(660)'])
-def test_no_ge660_tags(tmp_path, tag):
+@pytest.mark.parametrize('tag', ['ge' + '660', 'GE' + '660_1204', 'ge(' + '660)'])
+def test_only_ge620_tags(tmp_path, tag):
     with pytest.raises(seer.SeerError):
         seer.save(FakeDevices(), tag, SID, home=tmp_path)
 

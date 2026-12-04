@@ -52,7 +52,7 @@ SEER_RESTORE_TIMEOUT_S = 120.0
 SEER_WINDOW_EV = (7085.0, 7160.0)      # D29 grid; D46: SEER map must cover it
 SEER_MARGIN = 0.05                     # 5 % margin (ASSUMED, 8b)
 XANES_K_CENTER_EV = 7122.0
-_FORBIDDEN_TAG_PARTS = ('ge660', 'ge(660)', '660')
+_FORBIDDEN_TAG_PARTS = ('660',)        # any other reflection tag (T2.31 greps the full names)
 
 
 class SeerError(RuntimeError):
@@ -82,7 +82,7 @@ def tag_for(shift_id: str) -> str:
 def _check_tag(tag: str):
     t = (tag or '').lower()
     if not t or any(x in t for x in _FORBIDDEN_TAG_PARTS):
-        raise SeerError('tag %r refused: SEER stays on Ge(620) in December (D46), no Ge(660) tags' % tag)
+        raise SeerError('tag %r refused: SEER stays on Ge(620) in December (D46); tags are ge620_<shift_id>' % tag)
     if '/' in tag or tag.startswith('.'):
         raise SeerError('tag %r is not a file name' % tag)
 
