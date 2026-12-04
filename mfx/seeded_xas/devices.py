@@ -841,6 +841,16 @@ class Devices:
             self._obj['k_positioner'] = pos
         return self._obj['k_positioner']
 
+    def xrt_motor_rbv(self, base: str) -> Optional[float]:
+        """XRT arm motor readback. ``xrt_motors`` holds the bases (``STEP:XRT1:442``); the
+        live motor record is ``<base>:MOTR`` (readback ``<base>:MOTR.RBV``, Step 0 facts)."""
+        if self.world is not None:
+            v = self.get(base)
+        else:
+            pv = base + '.RBV' if base.endswith(':MOTR') else base + ':MOTR.RBV'
+            v = self.get(pv)
+        return None if v is None else _f(v)
+
     def wave8_xy(self) -> Dict[str, tuple]:
         """Instant wave8 x/y (mm) of HXX, DG1, DG2."""
         out = {}

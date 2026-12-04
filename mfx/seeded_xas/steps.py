@@ -313,8 +313,7 @@ def _wave8_mean(s: Session, seconds: float = 2.0, n: int = 10) -> Dict[str, list
 def _xrt_rbv(s: Session) -> Dict[str, Optional[float]]:
     out = {}
     for k, pv in s.profile.xrt_motors.items():
-        v = s.dev.get(pv if s.dev.world is not None else pv + '.RBV')
-        out[k] = None if v is None else _f(v)
+        out[k] = s.dev.xrt_motor_rbv(pv)
     return out
 
 

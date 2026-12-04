@@ -421,3 +421,12 @@ def test_b2_blade11_watch_read_only(tmp_path):
     s.dev.world.att.plc_blade11(s.dev.clock.time() + 100)
     r = steps.blade11_watch(s, 2)
     assert 'does not hold' in r.text
+
+
+# ---------------------------------------------------------------- XRT arm RBV PV names
+
+def test_xrt_arm_rbv_reads_motr_rbv():
+    ca = FakeCA({'STEP:XRT1:442:MOTR.RBV': 16.5, 'STEP:XRT1:442.RBV': None})
+    dev = Devices.from_profile(P, live=True, ca=ca, check_dccm_class=False, namespace={'dccm': FakeDCCM()})
+    assert dev.xrt_motor_rbv('STEP:XRT1:442') == 16.5
+    assert dev.xrt_motor_rbv('STEP:XRT1:443') is None

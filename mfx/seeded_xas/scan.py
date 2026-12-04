@@ -1393,8 +1393,7 @@ class ScanEngine:
     def _xrt_row(self, when):
         d, p = self.devices, self.profile
         try:
-            vals = [d.get(p.xrt_motors[k]) for k in ('th', 'tth', 'camy')]
-            vals = [None if v is None else float(v) for v in vals]
+            vals = [d.xrt_motor_rbv(p.xrt_motors[k]) for k in ('th', 'tth', 'camy')]
             note = f"xrt {when}: th={vals[0]} tth={vals[1]} camy={vals[2]}"
             self.row('xrt', note=note)
             return vals
