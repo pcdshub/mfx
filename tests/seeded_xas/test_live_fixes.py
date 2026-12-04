@@ -430,3 +430,28 @@ def test_xrt_arm_rbv_reads_motr_rbv():
     dev = Devices.from_profile(P, live=True, ca=ca, check_dccm_class=False, namespace={'dccm': FakeDCCM()})
     assert dev.xrt_motor_rbv('STEP:XRT1:442') == 16.5
     assert dev.xrt_motor_rbv('STEP:XRT1:443') is None
+
+
+# ---------------------------------------------------------------- MINOR 5, 9
+
+def test_minor5_failed_ao805_read_is_not_an_ack():
+    from types import SimpleNamespace as NS
+    from mfx.seeded_xas.requests import _KWatch
+    from mfx.seeded_xas.sim import SimClock
+    vals = iter([None, None, 0, 1])
+    k = NS(clock=SimClock(), done=lambda: next(vals), done_value=1, alert_s=60.0, _alert=lambda *a: None)
+    w = _KWatch(k, 7120.0, k.clock.time())
+    w.poll()
+    w.poll()
+    assert w.t_ack is None and w.t_done is None
+    w.poll()
+    assert w.t_ack is not None
+    w.poll()
+    assert w.t_done is not None
+
+
+def test_minor9_dccm_state_set_pv_refused():
+    from mfx.seeded_xas.requests import InterlockError
+    dev = Devices.from_profile(P, live=True, ca=FakeCA(), check_dccm_class=False, namespace={'dccm': FakeDCCM()})
+    with pytest.raises(InterlockError):
+        dev.put(P.dccm_state_cmd + ':SET', 2)

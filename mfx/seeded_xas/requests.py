@@ -249,6 +249,8 @@ class _KWatch:
         k = self.k
         now = k.clock.time()
         v = k.done()
+        if v is None:
+            return              # failed AO805 read: neither an ack nor done (review MINOR 5)
         if self.t_ack is None and v != k.done_value:
             self.t_ack = now
         if self.t_ack is not None and self.t_done is None and v == k.done_value:
@@ -350,6 +352,8 @@ class KRequest:
                 except Exception:
                     pass
                 if self.clock.time() - t0 > self.max_wait_s:
+                    if stop.is_set():       # request_k returned meanwhile: no late Ctrl+C (MINOR 6)
+                        return
                     state['timed_out'] = True
                     _thread.interrupt_main()
                     return
@@ -357,6 +361,7 @@ class KRequest:
         th = threading.Thread(target=run, name='seeded_xas_k_watch', daemon=True)
         th.start()
         try:
+            self.devices._log(self.pv, target, 'put', path='k_request')     # SET2 in the write log (MINOR 12)
             ut.request_k(self.devices.k_positioner, target, k_max=ut.K_MAX_EV)
         except KeyboardInterrupt:
             if state['timed_out']:

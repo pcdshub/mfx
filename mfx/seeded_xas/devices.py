@@ -473,7 +473,8 @@ class Devices:
         p = self.profile
         if pv in p.ref_pvs_never_write:
             raise InterlockError(f"{pv} is never written (D35)")
-        if pv in (p.dccm_cmd, p.dccm_state_cmd) or pv.startswith('MFX:HRA:MMS') or \
+        if pv in (p.dccm_cmd, p.dccm_state_cmd, p.dccm_state_cmd + ':SET') or \
+                pv.startswith('MFX:HRA:MMS') or \
                 pv in p.seer_crystal_motors:
             raise InterlockError(f"{pv} is not written by this code (dccm.energy.move / "
                                  f"insert / remove only; Kohzu motors never, OPEN 11)")
