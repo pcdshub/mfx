@@ -27,14 +27,15 @@ class gigE_camera_accessor:
     def get_image(self):
         image = caget(self.camera_pv + ':IMAGE1:ArrayData')#some cameras can be image2 need to consider.
         if len(image)==0:
-            print(" [!] Can't read camera", PV + ".", "Exiting...", '\n')
-            sys.exit(1)
+            raise RuntimeError(f"can't read camera {self.camera_pv}")
         if self.color:
             ArraySizeX=caget(self.camera_pv +':IMAGE1:ArraySize1_RBV')
             ArraySizeY=caget(self.camera_pv +':IMAGE1:ArraySize2_RBV')
             img=np.reshape(image,(ArraySizeY,ArraySizeX,3))
-            img_array = np.array(img)
-            grey_image=img_array[:,:,0]*299/1000+img_array[:,:,1]*587/1000+img_array[:,:,2]*114/1000
+            # numpy 2 (NEP 50): uint8*299 overflows; cast to float first (compat report 2.2)
+            img_array = np.asarray(img, dtype=float)
+            grey_image = (0.299*img_array[:, :, 0] + 0.587*img_array[:, :, 1]
+                          + 0.114*img_array[:, :, 2])
         else:
             ArraySizeX = caget(self.camera_pv + ':IMAGE1:ArraySize0_RBV')
             ArraySizeY = caget(self.camera_pv + ':IMAGE1:ArraySize1_RBV')
@@ -43,8 +44,7 @@ class gigE_camera_accessor:
     def get_image_old(self):
         image = caget(self.camera_pv + ':IMAGE1:ArrayData')#some cameras can be image2 need to consider.
         if len(image) == 0:
-            print(" [!] Can't read camera", PV + ".", "Exiting...", '\n')
-            sys.exit(1)
+            raise RuntimeError(f"can't read camera {self.camera_pv}")
         else:
             ArraySizeX = caget(self.camera_pv + ':IMAGE1:ArraySize0_RBV')
             ArraySizeY = caget(self.camera_pv + ':IMAGE1:ArraySize1_RBV')

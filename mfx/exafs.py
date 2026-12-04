@@ -23,7 +23,9 @@ try:
     from tfs.sim_transfocator import make_tfs_sim
     from tfs.transfocator import Transfocator
     _HW_AVAILABLE = True
-except ImportError:
+except ImportError as _e:
+    logging.getLogger(__name__).error(
+        f"exafs: hardware imports failed, Exafs(simulate=False) will not work: {_e!r}")
     _HW_AVAILABLE = False
 
 

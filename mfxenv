@@ -4,12 +4,14 @@
 # edit this line only
 USE_LOCAL="1"
 #export CONDA_ENVNAME="pcds-5.7.2"
-# export CONDA_ENVNAME="pcds-5.8.2"
-export CONDA_ENVNAME="pcds-5.9.1"
+#export CONDA_ENVNAME="pcds-5.8.2"
+#export CONDA_ENVNAME="pcds-5.9.1"
+export CONDA_ENVNAME="pcds-6.0.1"
 
 export HUTCH="mfx"
 export LOCAL_BASE="/u1/mfxopr/conda_envs"
-export NFS_BASE="/cds/group/pcds/pyps/conda/py39"
+#export NFS_BASE="/cds/group/pcds/pyps/conda/py39"
+export NFS_BASE="/cds/group/pcds/pyps/conda/py312"
 
 if [ -n "${USE_LOCAL}" ] && [ -d "${LOCAL_BASE}" ]; then
   echo "Loading local disk python env ${CONDA_ENVNAME}"
