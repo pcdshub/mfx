@@ -393,3 +393,31 @@ def test_s6_seeded_only_writes_no_map(tmp_path):
     a = rep['analyses']['PA-S5/S6']
     assert a['verdict'] == 'no_sase' and 'no SASE points' in rep['summary']
     assert not any(n in Path(f).name for f in rep['fragments'] for n in ('xrt_map', 'seer_map'))
+
+
+# ------------------------------------------------------------------ PA-C1 / PA-B
+
+def test_brief_and_c1(tmp_path, calib_record):
+    from seeded_xas_analysis import pa_b
+    sid, latest, root = calib_record
+    out = tmp_path / 'out'
+    for run, name, kw in ((101, 's4_dccm_foil_end', dict(when='start')), (102, 'xanes_full', {}),
+                          (103, 'xanes_full', {})):
+        c, _ = copy_record(name, root, shift_id=sid, run=run, **kw)
+        smd = tmp_path / ('b%d.h5' % run)
+        p4synth.make(c, smd, sase=seeded_env(c) if 'xanes' in name else None, seed=run,
+                     herfd_kw=dict(e0=7118.0, width=1.5))
+        J.run_job(EXP, run, points_root=root, out_root=out, smd_path=smd, n_boot=20, **QUIET)
+    assert (FR.shift_dir(out, sid) / 'sd' / ('merge_%s.json' % sid)).exists()
+    b = pa_b.brief(sid, root, out)
+    t = b['text']
+    for k in range(1, 10):
+        assert '## (%d)' % k in t
+    assert 'xanes: 2 scans, merged noise' in t
+    assert 'dccm_offset:' in t and 'DCCM offset start' in t
+    c1 = b['pa_c1']
+    assert c1['calib_path'].endswith('_latest.json') and not c1['final']
+    assert [p for p in c1['problems'] if 'not written yet' not in p] == []
+    assert len(c1['runs']) == 3
+    rc = pa_b.main(['--shift', sid, '--points-root', str(root), '--out-root', str(out)])
+    assert rc == 0 and (FR.shift_dir(out, sid) / 'sd' / ('brief_%s.md' % sid)).exists()

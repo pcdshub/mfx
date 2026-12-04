@@ -197,6 +197,16 @@ def run_job(exp: str, run: int, points_root=None, out_root=None, smd_path=None, 
                                                        is not None else 'n/a', r['verdict']))
         except Exception as ex:
             report['fails'].append('PA-R crashed: %r' % ex)
+    x1 = report['analyses'].get('PA-X1')
+    if isinstance(x1, dict) and x1.get('merge') and sid:
+        try:                                   # PA-X5 cumulative merge summary (04 0.2 path, ASSUMED)
+            mp = FR.shift_dir(out_root, sid) / 'sd' / ('merge_%s.json' % sid)
+            cur = json.loads(mp.read_text()) if mp.exists() else {}
+            cur['%s:%s' % (rd.kind, x1.get('sample'))] = x1['merge']
+            FR._atomic_write(mp, json.dumps(FR.jsonable(cur), indent=1, allow_nan=False))
+            report['merge_file'] = str(mp)
+        except Exception as ex:
+            report['warnings'].append('merge summary not written: %r' % ex)
     if rd.kind == 's8_lag_test':
         fr = lags_fragment(rd)
         if fr:
