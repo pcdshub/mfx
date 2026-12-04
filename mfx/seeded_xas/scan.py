@@ -698,8 +698,9 @@ class DaqRun:
             except KeyboardInterrupt:
                 raise
             except Exception as e:
-                cur = None
+                # no retry on a failure: a hanging logbook costs at most one 10 s timeout here
                 self.run_note = f"run number not confirmed ({type(e).__name__}: {e})"
+                return None
             lagging = cur is not None and self.run_guess is not None and cur == self.run_guess - 1
             if cur is not None and not lagging:
                 if self.run is not None and cur != self.run:
