@@ -198,3 +198,93 @@ def test_m3_daq_wait_ctrl_c():
     d.clock.sleep = sleep
     with pytest.raises(KeyboardInterrupt):
         DaqRun(d, printer=lambda *a: None).begin(True)
+
+
+# ---------------------------------------------------------------- M4
+
+def test_m4_points_record_never_overwrites(tmp_path):
+    from mfx.seeded_xas import scan as sc
+    a = sc.PointsRecord(tmp_path, 12, {'kind': 'xanes'})
+    a.write('event', note='first')
+    a.close('complete', 1.0)
+    before = a.csv_path.read_text()
+    b = sc.PointsRecord(tmp_path, 12, {'kind': 'xanes'})
+    assert b.csv_path.name == 'run0012_dup1_points.csv'
+    assert b.sidecar['duplicate_of'] == 'run0012_points.csv' and b.sidecar['notes']
+    assert a.csv_path.read_text() == before
+    c = sc.PointsRecord(tmp_path, 12, {'kind': 'xanes'})
+    assert c.csv_path.name == 'run0012_dup2_points.csv'
+    # relabel never lands on an existing file
+    assert c.relabel(12, 'test')
+    assert c.csv_path.name == 'run0012_dup3_points.csv' and c.json_path.exists()
+    assert not (tmp_path / 'run0012_dup2_points.json').exists()
+
+
+def test_m4_get_run_timeout_raises_device_error():
+    import time
+    from mfx.seeded_xas.devices import DeviceError
+    dev = Devices.from_profile(P, live=True, ca=FakeCA(), check_dccm_class=False,
+                               namespace={'dccm': FakeDCCM(), 'get_run': lambda: time.sleep(5)})
+    t0 = time.time()
+    with pytest.raises(DeviceError, match='did not answer'):
+        dev.get_run(timeout=0.2)
+    assert time.time() - t0 < 2
+
+
+def _one_point_plan():
+    from mfx.seeded_xas import scan as sc
+    return sc.ScanPlan(kind='e1_pink_foil', points=[sc.PointSpec(e_dccm=7110.0, dwell_s=1.0, request='none')],
+                       require_dccm_in=False, approach_first=False, record=True)
+
+
+def _engine(dev, tmp_path):
+    from mfx.seeded_xas import scan as sc
+    return sc.ScanEngine(dev, tmp_path / 'shift_X', 'DRYRUN20261204', print_fn=lambda *a, **k: None)
+
+
+def test_m4_get_run_failure_gives_norec_label(tmp_path):
+    from mfx.seeded_xas.devices import DeviceError
+    dev = Devices.simulated('nominal', dccm='OUT')
+
+    def bad():
+        raise DeviceError('logbook down')
+    dev.get_run = bad
+    res = _engine(dev, tmp_path).run_scan(_one_point_plan())
+    assert res.status == 'complete', res.stop_reason
+    assert res.run is None and res.label.startswith('norec_')
+    assert any('run number not' in w for w in res.warnings)
+
+
+def test_m4_wrong_guess_replaced_by_daq_run(tmp_path):
+    from mfx.seeded_xas import scan as sc
+    dev = Devices.simulated('nominal', dccm='OUT')
+    daq = dev.world.daq
+    daq.run = 30                                   # DAQ: the next run will be 31
+    stale = iter([7])                              # logbook (wrong experiment) said 7 first
+    dev.get_run = lambda: next(stale, None) or daq.run
+    eng = _engine(dev, tmp_path)
+    res = eng.run_scan(_one_point_plan())
+    assert res.status == 'complete' and res.run == 31
+    assert res.points_csv.endswith('run0031_points.csv')
+    import json
+    side = json.loads(open(res.sidecar).read())
+    assert side['run_guess'] == 8 and side['run_confirmed'] is True and '31' in side['run_note']
+    assert sc.validate_points(res.points_csv) == []
+
+
+def test_m4_unconfirmed_at_begin_renamed_at_end(tmp_path):
+    from mfx.seeded_xas import scan as sc
+    dev = Devices.simulated('nominal', dccm='OUT')
+    daq = dev.world.daq
+    daq.run = 30
+    calls = {'n': 0}
+
+    def gr():                                      # logbook lags: shows 30 until the run end
+        calls['n'] += 1
+        return 30 if calls['n'] <= 4 else 31
+    dev.get_run = gr
+    res = _engine(dev, tmp_path).run_scan(_one_point_plan())
+    assert res.status == 'complete' and res.run == 31, res.warnings
+    assert res.points_csv.endswith('run0031_points.csv')
+    assert sc.validate_points(res.points_csv) == []
+    assert not list((tmp_path / 'shift_X' / 'points').glob('*.tmp'))

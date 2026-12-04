@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import os
 import socket
@@ -35,6 +36,8 @@ import numpy as np
 from . import SEEDED_XAS_VERSION
 from .subscan import (SUBSCAN_DEFAULT_ESTIMATOR, Subscan, SubscanLog, SubscanResult,
                       SubscanSettings)
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # constants (02 4.2, 4.4, 4.5)
@@ -401,20 +404,62 @@ class PointsRecord:
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.label = label
-        stem = f"run{int(label):04d}" if isinstance(label, int) else str(label)
-        self.csv_path = self.folder / f"{stem}_points.csv"
-        self.json_path = self.folder / f"{stem}_points.json"
         self.sidecar = {k: None for k in SIDECAR_KEYS}
         self.sidecar.update(_jsonable(sidecar))
         self.sidecar['schema_version'] = POINTS_SCHEMA
         self.sidecar['status'] = 'running'
         self.n_rows = 0
         self.kinds = Counter()
-        self._f = open(self.csv_path, 'w', newline='')
+        base = label_stem(label)
+        # never overwrite a points record (review M4): exclusive create, else <stem>_dupN
+        n = 0
+        while True:
+            stem = base if n == 0 else f"{base}_dup{n}"
+            csv_path = self.folder / f"{stem}_points.csv"
+            json_path = self.folder / f"{stem}_points.json"
+            if not json_path.exists():
+                try:
+                    self._f = open(csv_path, 'x', newline='')
+                    break
+                except FileExistsError:
+                    pass
+            n += 1
+        self.stem, self.csv_path, self.json_path = stem, csv_path, json_path
+        if n:
+            msg = (f"{base}_points.csv already existed: this record is {stem}_points.csv "
+                   f"(run label guess repeated?)")
+            logger.warning(msg)
+            self.sidecar['duplicate_of'] = f"{base}_points.csv"
+            self.sidecar['notes'] = list(self.sidecar.get('notes') or []) + [msg]
         self._w = csv.writer(self._f)
         self._w.writerow(POINTS_COLUMNS)
         self._f.flush()
         self.write_sidecar()
+
+    def relabel(self, label, note: str = '') -> bool:
+        """Rename the CSV and sidecar to ``label``'s stem (the DAQ run number confirmed
+        after the run began); never onto an existing file (``_dupN``). True when renamed."""
+        base = label_stem(label)
+        if base == self.stem:
+            return False
+        n = 0
+        while True:
+            stem = base if n == 0 else f"{base}_dup{n}"
+            c, j = self.folder / f"{stem}_points.csv", self.folder / f"{stem}_points.json"
+            if not c.exists() and not j.exists():
+                break
+            n += 1
+        os.rename(self.csv_path, c)            # the open file handle stays valid (POSIX)
+        old_json = self.json_path
+        self.stem, self.csv_path, self.json_path, self.label = stem, c, j, label
+        self.sidecar['run'] = label if isinstance(label, int) else self.sidecar.get('run')
+        self.sidecar['notes'] = list(self.sidecar.get('notes') or []) + [note or f"renamed to {stem}"]
+        self.write_sidecar()
+        try:
+            old_json.unlink()
+        except OSError:
+            pass
+        return True
 
     def write_sidecar(self) -> None:
         tmp = self.json_path.with_name(self.json_path.name + '.tmp')
@@ -484,6 +529,11 @@ class PointsRecord:
             if PointsRecord.recover(p):
                 out.append(str(p))
         return out
+
+
+def label_stem(label) -> str:
+    """File stem of a run label: ``run<NNNN>`` for a run number, else the label itself."""
+    return f"run{int(label):04d}" if isinstance(label, int) else str(label)
 
 
 def validate_points(csv_path, json_path=None) -> List[str]:
@@ -600,14 +650,51 @@ class DaqRun:
         if st == 'error':
             raise DaqError("DAQ is in error state")
         self.record = bool(record)
-        self.run = (int(self.devices.get_run()) + 1) if record else None
+        self.run_guess = None
+        self.run_confirmed = False
+        self.run_note = ''
+        if record:
+            try:
+                self.run_guess = int(self.devices.get_run()) + 1
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                self.run_note = f"run number not read before the run ({type(e).__name__}: {e})"
+                self.print(f"WARNING {self.run_note}: points record named norec_<stamp> until confirmed")
+        self.run = self.run_guess
         self.started = True
         self.ctrl.setState('configured')
         self._wait('configured', self.begin_timeout)
         self.ctrl.setRecord(bool(record))
         self.ctrl.setState('running')
         self._wait('running', self.begin_timeout)
+        if record:
+            self.confirm_run()
         return self.run
+
+    def confirm_run(self, tries: int = 3) -> Optional[int]:
+        """Re-read the current run from the DAQ/logbook after the run began (as the
+        template does for its eLog post). A value different from the guess replaces it
+        (logged). The logbook may still show the previous run: then retried, and left
+        unconfirmed if it never changes. Never raises (except Ctrl+C)."""
+        for i in range(tries):
+            try:
+                cur = int(self.devices.get_run())
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                cur = None
+                self.run_note = f"run number not confirmed ({type(e).__name__}: {e})"
+            lagging = cur is not None and self.run_guess is not None and cur == self.run_guess - 1
+            if cur is not None and not lagging:
+                if self.run is not None and cur != self.run:
+                    self.run_note = f"run number guess {self.run} but the DAQ reports {cur}: using {cur}"
+                    self.print(f"WARNING {self.run_note}")
+                self.run, self.run_confirmed = cur, True
+                return cur
+            if i < tries - 1:
+                self.clock.sleep(1.0)
+        return None
 
     def running(self) -> bool:
         try:
@@ -951,12 +1038,16 @@ class ScanEngine:
             return res
         label = run if run is not None else 'norec_' + clk.iso().replace(':', '').replace('-', '')[:15]
         res.run, res.label = run, str(label)
+        if daq.run_note:
+            res.warnings.append(daq.run_note)
         try:
             try:
                 d.pp_open()
             except Exception as e:
                 res.warnings.append(f"pulse picker open failed: {e!r}")
             sidecar = self._sidecar(plan, res, run if run is not None else str(label))
+            sidecar.update(run_guess=daq.run_guess, run_confirmed=daq.run_confirmed,
+                           run_note=daq.run_note or None)
             try:
                 self.record = PointsRecord(self.shift_dir / 'points', label, sidecar)
                 base_dir = self.shift_dir
@@ -966,8 +1057,9 @@ class ScanEngine:
                 self.print(f"WARNING {res.warnings[-1]}")
                 self.record = PointsRecord(base_dir / 'points', label, sidecar)
             res.points_csv, res.sidecar = str(self.record.csv_path), str(self.record.json_path)
-            stem = f"run{int(label):04d}" if isinstance(label, int) else str(label)
+            stem = self.record.stem
             slog = SubscanLog(base_dir / 'subscan' / f"{stem}_subscans.jsonl")
+            self._slog = slog
             res.subscan_log = str(slog.path)
             self._ctx = self._context(plan, run if run is not None else label, res.scan_id)
             settings = SubscanSettings(subscan_level=plan.level, tput_mon=plan.tput_mon,
@@ -1164,6 +1256,7 @@ class ScanEngine:
                                   **{k: v for k, v in self._base_cols().items() if k in POINTS_COLUMNS})
             except Exception:
                 pass
+            self._confirm_label(res, daq)
             res.t_end = clk.time()
             res.status, res.stop_kind, res.stop_reason = status, stop_kind, stop_msg
             res.rows = self.record.n_rows
@@ -1196,6 +1289,34 @@ class ScanEngine:
                 res.warnings.append(f"scan-end callback failed: {e!r}")
         if interrupted:
             raise KeyboardInterrupt
+
+    def _confirm_label(self, res: ScanResult, daq) -> None:
+        """Run number still unconfirmed at the run end (logbook lag, get_run failure): read
+        it once more and rename the points record / subscan log if it differs (M4)."""
+        try:
+            if not (daq.record and not daq.run_confirmed):
+                return
+            run = daq.confirm_run(tries=1)
+            self.record.sidecar.update(run_confirmed=daq.run_confirmed, run_note=daq.run_note or None)
+            if run is None or run == res.run:
+                return
+            note = f"run label {res.label} -> {run} (DAQ run number read after the run began)"
+            self.record.relabel(run, note)
+            slog = getattr(self, '_slog', None)
+            if slog is not None:
+                new = slog.path.with_name(f"{self.record.stem}_subscans.jsonl")
+                if slog.path.exists() and not new.exists():
+                    os.rename(slog.path, new)
+                slog.path = new
+                res.subscan_log = str(new)
+            res.run, res.label = run, str(run)
+            res.points_csv, res.sidecar = str(self.record.csv_path), str(self.record.json_path)
+            res.warnings.append(note)
+            self.print(f"WARNING {note}")
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            res.warnings.append(f"run number confirmation failed: {e!r}")
 
     def _safe_end(self, daq):
         try:

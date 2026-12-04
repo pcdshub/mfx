@@ -725,14 +725,36 @@ class Devices:
             logger.warning(f"DaqControl re-create failed, using the existing control: {e!r}")
         return daq.control
 
-    def get_run(self) -> Optional[int]:
-        """Last run number of the experiment (mfx.macros.get_run(station=0))."""
+    GET_RUN_TIMEOUT_S = 10.0
+
+    def get_run(self, timeout: Optional[float] = None) -> Optional[int]:
+        """Last run number of the experiment (mfx.macros.get_run(station=0)). The logbook
+        HTTP call has no timeout of its own: it runs in a daemon thread and DeviceError is
+        raised after ``timeout`` (10 s) or on any failure (review M4)."""
         if self.world is not None:
             return self.world.daq.get_run()
         if 'get_run' in self._ns_over:
-            return self._ns_over['get_run']()
-        from mfx.macros import get_run
-        return get_run(station=self.profile.daq_station)
+            fn = self._ns_over['get_run']
+        else:
+            from mfx.macros import get_run as _gr
+            st = self.profile.daq_station
+            fn = lambda: _gr(station=st)       # noqa: E731
+        timeout = self.GET_RUN_TIMEOUT_S if timeout is None else float(timeout)
+        box: Dict[str, Any] = {}
+
+        def work():
+            try:
+                box['v'] = fn()
+            except BaseException as e:      # noqa: B036
+                box['e'] = e
+        th = threading.Thread(target=work, name='seeded_xas_get_run', daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            raise DeviceError(f"get_run (logbook) did not answer in {timeout:g} s")
+        if 'e' in box:
+            raise DeviceError(f"get_run failed: {box['e']!r}") from box['e']
+        return box.get('v')
 
     @property
     def k_positioner(self):
