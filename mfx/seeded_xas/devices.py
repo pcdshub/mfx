@@ -280,7 +280,8 @@ class Devices:
         self.writes: List[Dict[str, Any]] = world.writes if world is not None else []
         self._readers: Dict[tuple, Any] = {}
         self._obj: Dict[str, Any] = {}
-        self.interlock = WriteInterlock(live=self.live, shift_active=shift_active)
+        # the interlock is enforced on every non-simulated Devices, whatever ``live`` says
+        self.interlock = WriteInterlock(live=(world is None), shift_active=shift_active)
         self.alerts: List[str] = []
 
     # -- builders ------------------------------------------------------------

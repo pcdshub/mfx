@@ -415,3 +415,90 @@ def test_level2_scan_time(tmp_path):
     assert res.status == 'complete'
     assert all(s.flag == '' for s in res.subscans)
     assert 15.0 <= res.s_per_point_median <= 22.0           # plan 18 s
+
+
+def test_k_not_replaced_on_next_scan(tmp_path):
+    dev = sim()
+    eng = engine(dev, tmp_path)
+    plan = xanes_plan(dev)
+    plan.points = plan.points[:2]
+    eng.run_scan(plan)
+    n = len(dev.world.k.puts)
+    assert n == 2
+    res = eng.run_scan(xanes_plan(dev, points=plan.points))
+    assert len(dev.world.k.puts) == n and res.k_requests == []
+    assert not any(r['kind'] == 'k_request' for r in rows_of(res))
+
+
+def test_dccm_walk_with_dccm_out_no_requests(tmp_path):
+    """T2.13 engine part: walk on the DCCM axis, DCCM OUT, no request write, dccm_move rows."""
+    dev = sim(dccm='OUT')
+    pts = [PointSpec(e_dccm=e, dwell_s=0.5) for e in sc.xanes_grid()]
+    plan = ScanPlan(kind='dccm_test', points=pts, request_mode='none', require_dccm_in=False,
+                    xrt_check=False)
+    res = engine(dev, tmp_path).run_scan(plan)
+    assert res.status == 'complete'
+    rows = rows_of(res)
+    mv = [r for r in rows if r['kind'] == 'dccm_move']
+    assert len(mv) == 52 and all(r['t_settled'] for r in mv)
+    assert dev.world.set1.puts == [] and dev.world.k.puts == [] and dev.world.set3.puts == []
+    assert not any(x['kind'] == 'insert' for x in dev.world.writes)
+
+
+def test_live_scan_refused_before_daq_when_locks_closed(tmp_path):
+    from core_helpers import FakeAtt, FakeCA, FakeDCCM, FakeElog
+    from mfx.seeded_xas.devices import Devices
+    from mfx.seeded_xas.profile import MFX_PROFILE as P
+    from mfx.seeded_xas.requests import InterlockError
+
+    class FakeDaq:
+        calls = []
+
+        def getState(self):
+            self.calls.append('get')
+            return 'configured'
+
+        def setState(self, s):
+            self.calls.append(s)
+
+        def setRecord(self, r):
+            self.calls.append(('rec', r))
+    daq = FakeDaq()
+    ca = FakeCA({P.k_pv: 7115.5, P.vernier_pv: 7115.5, P.dccm_state_rbv: 'IN', P.k_done_pv: 1})
+    dev = Devices.from_profile(P, live=True, ca=ca, check_dccm_class=False, shift_active=lambda: True,
+                               namespace={'dccm': FakeDCCM(), 'daq': daq, 'att': FakeAtt(),
+                                          'at2l0': FakeAtt(), 'elog': FakeElog(), 'get_run': lambda: 5})
+    simdev = sim()
+    plan = xanes_plan(simdev)
+    eng = sc.ScanEngine(dev, tmp_path, 'TEST20261204', print_fn=lambda *a: None)
+    with pytest.raises(InterlockError):
+        eng.run_scan(plan)
+    assert ca.puts == [] and daq.calls == []
+    plan_sase = xanes_plan(simdev, beam='sase', level=4, o_first=None, k_windows=[])
+    with pytest.raises(InterlockError):
+        eng.run_scan(plan_sase)
+    assert ca.puts == [] and daq.calls == []
+
+
+def test_daq_error_touches_no_daq_state(tmp_path):
+    dev = sim('daq_error')
+    res = engine(dev, tmp_path).run_scan(xanes_plan(dev))
+    assert res.status == 'failed' and dev.world.daq.transitions == []
+
+
+def test_unwritable_results_folder_falls_back_and_ends_daq(tmp_path, monkeypatch):
+    dev = sim()
+    plan = xanes_plan(dev)
+    plan.points = plan.points[:2]
+    ro = tmp_path / 'ro'
+    ro.mkdir()
+    ro.chmod(0o500)
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    try:
+        res = sc.ScanEngine(dev, ro / 'shift_X', 'X', print_fn=lambda *a: None).run_scan(plan)
+    finally:
+        ro.chmod(0o700)
+    assert res.status == 'complete' and str(home) in res.points_csv
+    assert any('not writable' in w for w in res.warnings)
+    assert dev.world.daq.getState() == 'configured'

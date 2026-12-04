@@ -547,6 +547,7 @@ class DaqRun:
         self.ctrl = None
         self.run: Optional[int] = None
         self.record = False
+        self.started = False
 
     def _wait(self, state):
         t0 = self.clock.time()
@@ -563,6 +564,7 @@ class DaqRun:
             raise DaqError("DAQ is in error state")
         self.record = bool(record)
         self.run = (int(self.devices.get_run()) + 1) if record else None
+        self.started = True
         self.ctrl.setState('configured')
         self._wait('configured')
         self.ctrl.setRecord(bool(record))
@@ -577,7 +579,7 @@ class DaqRun:
             return False
 
     def end(self) -> None:
-        if self.ctrl is None:
+        if self.ctrl is None or not self.started:
             return
         try:
             self.ctrl.setState('configured')
@@ -644,7 +646,7 @@ class ScanEngine:
     """
 
     def __init__(self, devices, shift_dir, shift_id: str, clock=None,
-                 code: Optional[Dict[str, Any]] = None, print_fn: Callable = print):
+                 code: Optional[Dict[str, Any]] = None, print_fn: Callable = print, kreq=None):
         self.devices = devices
         self.clock = clock or devices.clock
         self.profile = devices.profile
@@ -658,7 +660,9 @@ class ScanEngine:
         self.plan: Optional[ScanPlan] = None
         self._ctx: Dict[str, Any] = {}
         self.on_scan_end: List[Callable] = []
-        self.kreq = None
+        # one KRequest for the session: it remembers that SET2 was reached from below (7.2)
+        from .requests import KRequest
+        self.kreq = kreq if kreq is not None else KRequest(devices, self.clock)
         self._profile_sha = None
 
     # -- context and rows ----------------------------------------------------
@@ -819,18 +823,38 @@ class ScanEngine:
         if plan.seed_ctrl == 'independent' and plan.vernier_follow_offset is None:
             raise PlanError("independent seed control needs vernier_follow_offset (7.3)")
 
+    def _precheck_locks(self, plan: ScanPlan):
+        """Write locks the plan will need, checked before the DAQ run starts (live only;
+        raises InterlockError)."""
+        il = self.devices.interlock
+        modes = {point_mode(plan, s) for s in plan.points}
+        if plan.k_windows and not plan.k_manual:
+            cur = self.devices.get(self.profile.k_pv)
+            try:
+                same = abs(float(cur) - plan.k_windows[0].k_req_eV) < self.profile.k_same_eV
+            except (TypeError, ValueError):
+                same = False
+            if not same or self.kreq.reached_from_below is None or len(plan.k_windows) > 1:
+                il.check('k')
+        if modes & {'subscan', 'map', 'follow'}:
+            il.check('seed' if plan.seed_ctrl == 'independent' and modes & {'subscan', 'map'}
+                     else 'vernier')
+            if plan.seed_ctrl == 'independent':
+                il.check('vernier')
+
     def run_scan(self, plan: ScanPlan) -> ScanResult:
         """Run one scan as one free-running DAQ run. Never raises for a stop condition or
         Ctrl+C (status 'failed' / 'aborted'); raises PlanError before any write."""
-        from .requests import KRequest, VernierRequest
+        from .requests import VernierRequest
         self._check_plan(plan)
         d, p, clk = self.devices, self.profile, self.clock
         res = ScanResult(kind=plan.kind, n_points=len(plan.points))
         res.scan_id = self._scan_id(plan)
         res.estimate = estimate_time(plan)
         self.print(f"{plan.kind} {res.scan_id}: {res.estimate['text']}")
+        self._precheck_locks(plan)
         self.plan = plan
-        self.kreq = KRequest(d, clk, on_hold=self._hold_row)
+        self.kreq.on_hold = self._hold_row
         vr = VernierRequest(d, clk)
         # K manual (5.0): confirmed before the run, no SET2 write
         k_manual_rec = None
@@ -842,27 +866,49 @@ class ScanEngine:
         res.t_start = clk.time()
         try:
             run = daq.begin(plan.record)
+        except KeyboardInterrupt:
+            self._safe_end(daq)
+            res.status, res.stop_kind, res.stop_reason = 'aborted', 'aborted', 'Ctrl+C at DAQ begin'
+            self.print("ABORTED at DAQ begin; DAQ run ended")
+            return res
         except Exception as e:
+            self._safe_end(daq)
             res.status, res.stop_kind, res.stop_reason = 'failed', 'daq', f"DAQ begin failed: {e}"
-            self.print(f"FAIL {res.stop_reason}")
+            d.post(f"FAIL {plan.kind} {res.scan_id}: {res.stop_reason}", tag=plan.kind)
             return res
         label = run if run is not None else 'norec_' + clk.iso().replace(':', '').replace('-', '')[:15]
         res.run, res.label = run, str(label)
         try:
-            d.pp_open()
-        except Exception as e:
-            res.warnings.append(f"pulse picker open failed: {e!r}")
-        sidecar = self._sidecar(plan, res, run if run is not None else str(label))
-        self.record = PointsRecord(self.shift_dir / 'points', label, sidecar)
-        res.points_csv, res.sidecar = str(self.record.csv_path), str(self.record.json_path)
-        stem = f"run{int(label):04d}" if isinstance(label, int) else str(label)
-        slog = SubscanLog(self.shift_dir / 'subscan' / f"{stem}_subscans.jsonl")
-        res.subscan_log = str(slog.path)
-        self._ctx = self._context(plan, run if run is not None else label, res.scan_id)
-        settings = SubscanSettings(subscan_level=plan.level, tput_mon=plan.tput_mon,
-                                   estimator=plan.estimator, seed_ctrl=plan.seed_ctrl)
-        sub = Subscan(d, clk, settings, row=self.row, log=slog)
-        sub.on_alert = lambda msg: d.alert(msg, tag='subscan', run=run)
+            try:
+                d.pp_open()
+            except Exception as e:
+                res.warnings.append(f"pulse picker open failed: {e!r}")
+            sidecar = self._sidecar(plan, res, run if run is not None else str(label))
+            try:
+                self.record = PointsRecord(self.shift_dir / 'points', label, sidecar)
+                base_dir = self.shift_dir
+            except OSError as e:
+                base_dir = Path(os.path.expanduser(p.home_fallback.format(shift_id=self.shift_id)))
+                res.warnings.append(f"results folder not writable ({e}); points record in {base_dir}")
+                self.print(f"WARNING {res.warnings[-1]}")
+                self.record = PointsRecord(base_dir / 'points', label, sidecar)
+            res.points_csv, res.sidecar = str(self.record.csv_path), str(self.record.json_path)
+            stem = f"run{int(label):04d}" if isinstance(label, int) else str(label)
+            slog = SubscanLog(base_dir / 'subscan' / f"{stem}_subscans.jsonl")
+            res.subscan_log = str(slog.path)
+            self._ctx = self._context(plan, run if run is not None else label, res.scan_id)
+            settings = SubscanSettings(subscan_level=plan.level, tput_mon=plan.tput_mon,
+                                       estimator=plan.estimator, seed_ctrl=plan.seed_ctrl)
+            sub = Subscan(d, clk, settings, row=self.row, log=slog)
+            sub.on_alert = lambda msg: d.alert(msg, tag='subscan', run=run)
+        except BaseException as e:
+            self._safe_end(daq)
+            self.record = None
+            res.status = 'aborted' if isinstance(e, KeyboardInterrupt) else 'failed'
+            res.stop_kind, res.stop_reason = 'event', f"scan setup failed: {type(e).__name__}: {e}"
+            d.post(f"FAIL {plan.kind} {res.scan_id} run {res.label}: {res.stop_reason}; DAQ run ended",
+                   tag=plan.kind, run=run)
+            return res
         self.running = True
         status, stop_kind, stop_msg = 'complete', None, ''
         flagged_warned = False
@@ -1058,6 +1104,12 @@ class ScanEngine:
         else:
             msg = f"DONE {res.summary()}"
         d.post(msg, tag=plan.kind, run=run)
+        if res.components:
+            self.print("time per point: median {} s; mean DCCM move {:.1f} s, requests/subscan "
+                       "{:.1f} s, dwell {:.1f} s; plan {:.1f} s".format(
+                           'n/a' if res.s_per_point_median is None else f"{res.s_per_point_median:.1f}",
+                           res.components.get('dccm_move_s', 0.0), res.components.get('request_s', 0.0),
+                           res.components.get('dwell_s', 0.0), res.estimate.get('s_per_point', 0.0)))
         for cb in list(self.on_scan_end):
             try:
                 cb(res)
@@ -1065,6 +1117,12 @@ class ScanEngine:
                 res.warnings.append(f"scan-end callback failed: {e!r}")
         if interrupted:
             raise KeyboardInterrupt
+
+    def _safe_end(self, daq):
+        try:
+            daq.end()
+        except BaseException as e:      # noqa: B036 (never leave the DAQ running on our account)
+            self.print(f"WARNING DAQ end failed: {e!r}")
 
     def _hold_row(self, msg, t):
         if self.record is not None:
