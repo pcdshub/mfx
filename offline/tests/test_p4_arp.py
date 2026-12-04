@@ -357,3 +357,39 @@ def test_s4_pa_q_against_live_value(tmp_path, calib_record):
     assert q['limit_eV'] == 0.05 and abs(q['live_minus_sd_eV'] - (q['live_eV'] - a['offset_eV'])) < 1e-12
     assert 'PA-Q live' in rep['summary']
     assert rep['pa_v']['n_used'] == 0
+
+
+# ------------------------------------------------------------------ PA-S5/S6
+
+def _s6(tmp_path, name, **side):
+    hutch = tmp_path / 'hutch'
+    c, _ = copy_record(name, hutch, shift_id=SID, kind='s6_spec_maps', **side)
+    smd = tmp_path / 's6.h5'
+    p4synth.make(c, smd, rate=20.0)
+    p4synth.add_projections(c, smd)
+    out = tmp_path / 'out'
+    return J.run_job(EXP, 101, points_root=hutch, out_root=out, smd_path=smd, **QUIET), out
+
+
+def test_s6_xrt_and_seer_maps(tmp_path):
+    rep, out = _s6(tmp_path, 'sase', sample='none')
+    a = rep['analyses']['PA-S5/S6']
+    x, s = a['xrt'], a['seer']
+    assert x['verdict'] == 'pass', x
+    assert abs(x['c1_eV_per_px'] - 0.03) < 3e-4 and abs(x['c0_dccm_eV'] - 7078.0) < 0.2
+    assert s['verdict'] == 'pass', s
+    assert np.allclose(s['coef'], [7070.0, 0.15, 1e-5], rtol=0, atol=[0.3, 3e-3, 5e-6])
+    assert s['coverage']['ok'] and 'SEER not aligned this shift' in a['flags']
+    names = sorted(Path(f).name for f in rep['fragments'])
+    assert names == ['run0101_clock.json', 'run0101_seer_map.json', 'run0101_seer_transmission_ref.json',
+                     'run0101_xrt_map.json']
+    _, calib = IO.p1()
+    for f in rep['fragments']:
+        assert calib.validate_entry(json.loads(Path(f).read_text()), SID) == []
+
+
+def test_s6_seeded_only_writes_no_map(tmp_path):
+    rep, out = _s6(tmp_path, 'acceptance_seeded_start')
+    a = rep['analyses']['PA-S5/S6']
+    assert a['verdict'] == 'no_sase' and 'no SASE points' in rep['summary']
+    assert not any(n in Path(f).name for f in rep['fragments'] for n in ('xrt_map', 'seer_map'))

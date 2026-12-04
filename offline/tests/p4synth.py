@@ -127,3 +127,31 @@ def s7_env(k_offset=6.0, gain=1.05, fwhm=20.0, set1=7122.5):
         c = kset + k_offset + gain * (vern - kset)
         return 0.05 + np.exp(-0.5 * ((e_dccm - c) / s) ** 2)
     return f
+
+
+def add_projections(points_csv, h5, delta_s=0.03, xrt_c0=7078.0, xrt_c1=0.03, xrt_npx=2800, xrt_sig=3.0,
+                    seer_coef=(7070.0, 0.15, 1e-5), seer_npx=620, seer_sig=2.0, seed=5):
+    """xrt/proj (DCCM axis: px = (E_dccm - c0)/c1) and seer/proj (E_real(px) quadratic) per shot, float32."""
+    from seeded_xas_analysis import io as IO
+    rng = np.random.default_rng(seed)
+    with h5py.File(h5, 'r+') as h:
+        t_host = IO.daq_unix(h['timestamp'][()]) - delta_s
+        e_dccm, _, _ = _host_energy(points_csv, t_host)
+        e_real = e_dccm + DCCM_OFFSET
+        I = np.clip(np.nan_to_num(h['HxxDg1BmMon/totalIntensityJoules'][()] / 1e-6), 0, None)
+        n = I.size
+        px = np.arange(xrt_npx, dtype=np.float32)
+        cx = ((e_dccm - xrt_c0) / xrt_c1).astype(np.float32)
+        xp = (100 * I[:, None] * np.exp(-0.5 * ((px[None, :] - cx[:, None]) / xrt_sig) ** 2)).astype(np.float32)
+        xp += rng.normal(0, 1.0, xp.shape).astype(np.float32)
+        h['xrt/proj'] = xp
+        h['xrt/max'] = xp.max(axis=1)
+        a0, a1, a2 = seer_coef
+        # invert E(px) = a0 + a1 px + a2 px^2
+        cs = (-a1 + np.sqrt(a1 ** 2 + 4 * a2 * (e_real - a0))) / (2 * a2)
+        ps = np.arange(seer_npx, dtype=np.float32)
+        sp = (50 * I[:, None] * np.exp(-0.5 * ((ps[None, :] - cs[:, None].astype(np.float32)) / seer_sig) ** 2))
+        sp = (sp + rng.normal(0, 0.5, sp.shape)).astype(np.float32)
+        h['seer/proj'] = sp
+        h['seer/sum'] = sp.sum(axis=1) + 10.0
+        h['seer/bkg'] = np.full(n, 10.0)

@@ -36,7 +36,8 @@ from seeded_xas_analysis import elog as EL               # noqa: E402
 EXP = 'mfx102094727'
 EXP_RESULTS = '/sdf/data/lcls/ds/mfx/{exp}/results'
 HUTCH_RESULTS = '/sdf/home/m/mfxopr/seeded_xas/{exp}/results'
-LATENCY_BUDGET_S = 11 * 60          # PA-LAT: one XANES scan (04 0.1, L2)
+LATENCY_BUDGET_S = 11 * 60
+HEAVY_KINDS = ('s6_spec_maps', 's5_xrt_position')          # PA-LAT: one XANES scan (04 0.1, L2)
 
 # step label for the eLog tag, per kind
 STEP = {'s7_k_offset': 'S7', 's4_dccm_foil': 'S4', 'd1_sase': 'D1S', 'd1_seeded': 'D1', 's6_spec_maps': 'S6',
@@ -53,9 +54,10 @@ def default_points_root(exp: str) -> Path:
 
 
 def _analysis_table():
-    from seeded_xas_analysis import pa_s4, pa_d4, pa_x1, pa_s7, pa_tt, pa_d3, pa_d1
+    from seeded_xas_analysis import pa_s4, pa_d4, pa_x1, pa_s7, pa_tt, pa_d3, pa_d1, pa_s5s6
     return {'PA-S4': pa_s4, 'PA-S4e': pa_s4, 'PA-D4': pa_d4, 'PA-D4S': pa_d4, 'PA-X1': pa_x1,
-            'PA-S7': pa_s7, 'PA-TT': pa_tt, 'PA-D3': pa_d3, 'PA-D1S': pa_d1, 'PA-D1': pa_d1}
+            'PA-S7': pa_s7, 'PA-TT': pa_tt, 'PA-D3': pa_d3, 'PA-D1S': pa_d1, 'PA-D1': pa_d1,
+            'PA-S5/S6': pa_s5s6}
 
 
 def pa_v(rd) -> Dict[str, Any]:
@@ -111,9 +113,16 @@ def run_job(exp: str, run: int, points_root=None, out_root=None, smd_path=None, 
     out_root = Path(out_root) if out_root else Path(EXP_RESULTS.format(exp=exp))
     report: Dict[str, Any] = dict(exp=exp, run=int(run), points_root=str(points_root), out_root=str(out_root),
                                   analyses={}, fragments=[], fails=[], warnings=[], dry_run=not post)
+    heavy = False
+    try:                                   # projections only for the map runs (S5/S6)
+        from seeded_xas_analysis import io as IO
+        _, sj, _ = IO.find_points(run, points_root, exp)
+        heavy = bool(sj) and IO.read_sidecar(sj).get('kind') in HEAVY_KINDS
+    except Exception:
+        heavy = False
     try:
         rd = run_common(exp, run, smd_path=smd_path, results_root=points_root, calib_path=calib_path,
-                        write=False)
+                        write=False, heavy=heavy)
     except FileNotFoundError as ex:
         report['fails'].append('smalldata missing: %s' % ex)
         printer('FAIL run %s: %s' % (run, ex))
