@@ -355,16 +355,38 @@ def _att_readback(att):
         return float("nan")
 
 
+def _pp_command(pp, cmd):
+    """
+    pp.open / pp.close with wait=False, in a daemon thread joined for at most PP_TIMEOUT s: pcdsdevices
+    runs reset(wait=True) first, which has no timeout (a picker stuck in FLIP-FLOP/BURST would hang here).
+    The caller polls pp.position for the result.
+    """
+    import threading
+
+    def work():
+        try:
+            getattr(pp, cmd)(wait=False)
+        except TypeError:
+            getattr(pp, cmd)()
+        except Exception as error:  # noqa: BLE001  the polling loop reports the state
+            print(f"pulse picker {cmd} failed: {error!r}")
+
+    thread = threading.Thread(target=work, name=f"tfs_align_pp_{cmd}", daemon=True)
+    thread.start()
+    thread.join(PP_TIMEOUT)
+
+
 def _block_beam():
     """
     D75: close the pulse picker before a lens or motor move; wait up to PP_TIMEOUT s for CLOSED. Not
-    CLOSED raises before the move, the beam left as it is. No attenuator write.
+    CLOSED raises before the move, the beam left as it is. No attenuator write. Never blocks longer than
+    about 2 x PP_TIMEOUT (close is sent with wait=False, then polled).
     """
     _, pp = _devices()
     if pp.position == "CLOSED":
         return
-    pp.close(wait=True)
     deadline = time.monotonic() + PP_TIMEOUT
+    _pp_command(pp, "close")
     while pp.position != "CLOSED":
         if time.monotonic() > deadline:
             raise RuntimeError(f"pulse picker reads {pp.position}, not CLOSED, {PP_TIMEOUT:g} s after close(): "
@@ -419,7 +441,15 @@ def _beam_back():
     state = _SAVED.get("pp")
     if state in ("OPEN", "CLOSED") and pp.position != state:
         print(f"pulse picker {pp.position}, back to {state}")
-        (pp.open if state == "OPEN" else pp.close)(wait=True)
+        deadline = time.monotonic() + PP_TIMEOUT
+        _pp_command(pp, "open" if state == "OPEN" else "close")
+        while pp.position != state:
+            if time.monotonic() > deadline:
+                message = (f"ALERT: pulse picker reads {pp.position}, not {state}, {PP_TIMEOUT:g} s after the "
+                           f"command; check the pulse picker from its screen (mode IDLE?)")
+                print(message)
+                raise RuntimeError(message)
+            time.sleep(0.05)
 
 
 def _readback(motor):

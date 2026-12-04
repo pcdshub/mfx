@@ -376,3 +376,37 @@ def test_minder_dccm_out_1116_att_block(minder):
 def test_minder_att_block_false_pp_only_even_dccm_out(minder):
     world = minder(dccm=False, att_block=False)
     check_d78(world)
+
+
+# -- review M6: the pulse picker never blocks unbounded ---------------------------------------------
+
+
+class HangingPP(FakePP):
+    """pcdsdevices close/open with reset(wait=True) stuck (mode never IDLE)."""
+
+    def close(self, wait=False, **_):
+        self.world.log("pp_close")
+        time.sleep(30)
+
+    open = close
+
+
+def test_block_beam_bounded_when_close_hangs(align_world):
+    world = align_world(dccm=2)
+    world.pp = HangingPP(world)
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError, match="not CLOSED"):
+        align._block_beam()
+    assert time.monotonic() - t0 < 3 * align.PP_TIMEOUT + 1.0
+    assert "lens_move" not in world.kinds()
+
+
+def test_beam_back_reopen_bounded(align_world):
+    world = align_world(dccm=2)
+    align._save_beam()
+    world.pp.position = "CLOSED"
+    world.pp = HangingPP(world, state="CLOSED")
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError, match="not OPEN"):
+        align._beam_back()
+    assert time.monotonic() - t0 < 3 * align.PP_TIMEOUT + 1.0

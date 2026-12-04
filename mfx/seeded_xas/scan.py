@@ -1042,7 +1042,8 @@ class ScanEngine:
             res.warnings.append(daq.run_note)
         try:
             try:
-                d.pp_open()
+                if not d.pp_open(who=f"{plan.kind} {res.scan_id}"):
+                    res.warnings.append("pulse picker not OPEN 10 s after the open command")
             except Exception as e:
                 res.warnings.append(f"pulse picker open failed: {e!r}")
             sidecar = self._sidecar(plan, res, run if run is not None else str(label))

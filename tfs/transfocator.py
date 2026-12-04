@@ -830,6 +830,25 @@ class MFXTransfocator(TransfocatorBase):
                     return False
                 _time.sleep(0.1)
 
+        def _pp_call(fn):
+            """Send a pulse picker command without blocking more than pp_timeout s
+            (pcdsdevices runs reset(wait=True) first, which has no timeout; the
+            callers poll the state afterwards)."""
+            import threading
+
+            def work():
+                try:
+                    fn()
+                except Exception as ex:
+                    logger.error(f"lens_minder: pulse picker command failed: {ex!r}")
+
+            th = threading.Thread(target=work, name="lens_minder_pp", daemon=True)
+            th.start()
+            th.join(pp_timeout)
+            if th.is_alive():
+                logger.error(f"lens_minder: pulse picker command still blocked after {pp_timeout} s "
+                             f"(mode not IDLE?)")
+
         def _pp_closed():
             """True if the blade reads CLOSED and the picker is IDLE."""
             return pulsepicker.position == "CLOSED" and _pp_idle()
@@ -848,7 +867,7 @@ class MFXTransfocator(TransfocatorBase):
                     logger.warning(
                         f"lens_minder: pulse picker not IDLE after {pp_timeout} s "
                         f"(attempt {attempt}/{pp_retries}); sending {state} anyway")
-                actions[state]()
+                _pp_call(actions[state])
                 if _pp_wait(lambda: _pp_state() == state):
                     if attempt > 1:
                         logger.warning(
@@ -973,7 +992,7 @@ class MFXTransfocator(TransfocatorBase):
                         f"lens_minder: closing beam: pulsepicker.close() only "
                         f"(DCCM {dccm}; no attenuator write, D75/D78)"
                     )
-                    pulsepicker.close()
+                    _pp_call(pulsepicker.close)
                     if not _pp_wait(_pp_closed):
                         logger.error(
                             f"lens_minder: beam not confirmed closed by the pulse "
@@ -983,7 +1002,7 @@ class MFXTransfocator(TransfocatorBase):
                     logger.warning(
                         "lens_minder: closing beam: pulsepicker.close(), att(0)"
                     )
-                    pulsepicker.close()
+                    _pp_call(pulsepicker.close)
                     try:
                         _att_set(0.0)
                     except Exception as ex:

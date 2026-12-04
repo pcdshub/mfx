@@ -288,3 +288,26 @@ def test_m4_unconfirmed_at_begin_renamed_at_end(tmp_path):
     assert res.points_csv.endswith('run0031_points.csv')
     assert sc.validate_points(res.points_csv) == []
     assert not list((tmp_path / 'shift_X' / 'points').glob('*.tmp'))
+
+
+# ---------------------------------------------------------------- M5
+
+def test_m5_pp_open_only_when_not_open_and_bounded(tmp_path):
+    import time
+    dev = Devices.simulated('nominal', dccm='IN')
+    pp = dev.world.pp
+    n0 = len(pp.log)
+    assert dev.pp_open(who='test') is True and len(pp.log) == n0      # already OPEN: no command
+    pp._pos = 'CLOSED'
+    assert dev.pp_open(who='xanes X') is True and pp.position == 'OPEN'
+
+    class Hang:
+        position = 'CLOSED'
+
+        def open(self, wait=False):
+            time.sleep(30)
+    dev2 = Devices.from_profile(P, live=True, ca=FakeCA(), check_dccm_class=False,
+                                namespace={'dccm': FakeDCCM(), P.pulse_picker: Hang(), 'elog': None})
+    t0 = time.time()
+    assert dev2.pp_open(timeout=0.3) is False
+    assert time.time() - t0 < 2 and dev2.alerts and 'PULSE PICKER' in dev2.alerts[-1]

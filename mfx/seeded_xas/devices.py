@@ -250,6 +250,15 @@ class PyEpicsCA:
         return bool(p.wait_for_connection(timeout=timeout))
 
 
+def _call_nowait(obj, cmd):
+    try:
+        getattr(obj, cmd)(wait=False)
+    except TypeError:
+        getattr(obj, cmd)()
+    except Exception as e:
+        logger.warning(f"{cmd} failed: {e!r}")
+
+
 def _hutch_ns(name):
     """Beamline object from the hutch-python namespace, falling back to mfx.beamline / mfx.db."""
     try:
@@ -668,16 +677,68 @@ class Devices:
         except Exception:
             return None
 
-    def pp_open(self):
-        self._log(self.profile.pulse_picker, 'OPEN', 'motor')
-        self.pp.open()
+    PP_TIMEOUT_S = 10.0
 
-    def pp_close(self, wait: bool = False):
+    def _pp_command(self, cmd: str, goal: str, timeout: float) -> bool:
+        """
+        ``pp.open`` / ``pp.close`` with wait=False in a daemon thread (pcdsdevices
+        calls ``reset(wait=True)`` first, which has no timeout), then poll
+        ``pp.position`` until ``goal`` within ``timeout`` (review M5/M6). True when
+        reached; False (and an alert) otherwise. Never blocks longer than ``timeout``.
+        """
+        pp = self.pp
+        box: Dict[str, Any] = {}
+
+        def work():
+            try:
+                try:
+                    getattr(pp, cmd)(wait=False)
+                except TypeError:
+                    getattr(pp, cmd)()
+            except BaseException as e:      # noqa: B036
+                box['e'] = e
+        t0 = self.clock.time()
+        th = threading.Thread(target=work, name=f'seeded_xas_pp_{cmd}', daemon=True)
+        th.start()
+        th.join(timeout)
+        if 'e' in box:
+            self.alert(f"PULSE PICKER {cmd} failed: {box['e']!r}; check the picker screen "
+                       f"(mode IDLE?)", tag='pulse_picker')
+            return False
+        while True:
+            st = self.pp_state()
+            if st is not None and st.upper() == goal:
+                return True
+            if self.clock.time() - t0 >= timeout:
+                break
+            self.clock.sleep(0.1)
+        self.alert(f"PULSE PICKER not {goal} {timeout:g} s after {cmd} (reads {st}; command "
+                   f"{'still blocked in reset' if th.is_alive() else 'sent'}): check the picker "
+                   f"screen, RESET the mode (FLIP-FLOP/BURST?)", tag='pulse_picker')
+        return False
+
+    def pp_open(self, timeout: Optional[float] = None, who: str = '') -> bool:
+        """Open the pulse picker if it is not OPEN (bounded wait, alert on failure)."""
+        st = self.pp_state()
+        if st is not None and st.upper() == 'OPEN':
+            return True
+        self._log(self.profile.pulse_picker, 'OPEN', 'motor')
+        ok = self._pp_command('open', 'OPEN', self.PP_TIMEOUT_S if timeout is None else timeout)
+        if ok and who:
+            self.post(f"pulse picker opened by {who} (was {st})", tag='pulse_picker')
+        return ok
+
+    def pp_close(self, wait: bool = False, timeout: Optional[float] = None) -> bool:
+        """Close the pulse picker; with ``wait`` poll until CLOSED (bounded, alert on failure)."""
         self._log(self.profile.pulse_picker, 'CLOSED', 'motor')
-        try:
-            self.pp.close(wait=wait)
-        except TypeError:
-            self.pp.close()
+        if not wait:
+            pp = self.pp
+            th = threading.Thread(target=lambda: _call_nowait(pp, 'close'), daemon=True,
+                                  name='seeded_xas_pp_close')
+            th.start()
+            th.join(self.PP_TIMEOUT_S if timeout is None else timeout)
+            return True
+        return self._pp_command('close', 'CLOSED', self.PP_TIMEOUT_S if timeout is None else timeout)
 
     # -- other devices (steps use these) -------------------------------------
     @property
