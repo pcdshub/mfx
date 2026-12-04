@@ -142,3 +142,59 @@ def test_m1_small_engine_move_skipped(tmp_path):
     assert mv.get('no_move') and len(_moves(s.dev)) == n0
     e.move_dccm(sp + 1.0)
     assert len(_moves(s.dev)) == n0 + 1
+
+
+# ---------------------------------------------------------------- M3
+
+class _SlowDaq:
+    """Configure takes ``t_cfg`` s of (sim) clock."""
+
+    def __init__(self, clock, t_cfg):
+        self.clock, self.t_cfg = clock, t_cfg
+        self.state, self.t_set, self.rec = 'connected', None, False
+
+    def getState(self):
+        if self.state == 'configuring' and self.clock.time() - self.t_set >= self.t_cfg:
+            self.state = 'configured'
+        return self.state
+
+    def setState(self, st):
+        if st == 'configured' and self.state != 'configured':
+            self.state, self.t_set = 'configuring', self.clock.time()
+        elif st == 'running':
+            self.state = 'running'
+
+    def setRecord(self, r):
+        self.rec = r
+
+
+def _daq_dev(t_cfg):
+    from mfx.seeded_xas.sim import SimClock
+    clk = SimClock()
+    d = type('D', (), {})()
+    d.clock, d.daq = clk, _SlowDaq(clk, t_cfg)
+    d.get_run = lambda: 41
+    return d
+
+
+def test_m3_daq_configure_waits_up_to_180s_with_progress():
+    from mfx.seeded_xas.scan import DaqError, DaqRun
+    lines = []
+    d = _daq_dev(95.0)
+    r = DaqRun(d, printer=lines.append)
+    assert r.begin(True) == 42
+    assert len([x for x in lines if 'waiting' in x]) >= 9
+    d = _daq_dev(500.0)
+    with pytest.raises(DaqError, match='180'):
+        DaqRun(d, printer=lambda *a: None).begin(True)
+
+
+def test_m3_daq_wait_ctrl_c():
+    from mfx.seeded_xas.scan import DaqRun
+    d = _daq_dev(500.0)
+
+    def sleep(s):
+        raise KeyboardInterrupt
+    d.clock.sleep = sleep
+    with pytest.raises(KeyboardInterrupt):
+        DaqRun(d, printer=lambda *a: None).begin(True)

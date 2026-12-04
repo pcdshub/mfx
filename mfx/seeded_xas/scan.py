@@ -56,6 +56,8 @@ SENTINEL_S = 9.0
 K_PLACE_S = 15.0
 DCCM_MOVE_S_MODEL = (1.0, 0.4)       # 1.0 s + 0.4 s/eV (sim model, 6.2)
 DAQ_STATE_TIMEOUT_S = 30.0
+DAQ_BEGIN_TIMEOUT_S = 180.0        # configure / begin (Jungfrau 16M configure, review M3)
+DAQ_PROGRESS_S = 10.0
 FLAG_WARN_FRAC = 0.05
 
 # x.<method> -> sidecar kind (02 7, D49). lens_ab by the same rule (not in 02's list).
@@ -558,22 +560,39 @@ class DaqRun:
     """Free-running LCLS-II DAQ run: configured -> setRecord -> running; end: configured,
     setRecord(False). Never a step transition, never paused (D34)."""
 
-    def __init__(self, devices, clock=None, state_timeout: float = DAQ_STATE_TIMEOUT_S):
+    def __init__(self, devices, clock=None, state_timeout: float = DAQ_STATE_TIMEOUT_S,
+                 begin_timeout: float = DAQ_BEGIN_TIMEOUT_S, printer=print):
         self.devices = devices
         self.clock = clock or devices.clock
         self.state_timeout = state_timeout
+        self.begin_timeout = begin_timeout
+        self.print = printer
         self.ctrl = None
         self.run: Optional[int] = None
         self.record = False
         self.started = False
 
-    def _wait(self, state):
+    def _wait(self, state, timeout: Optional[float] = None):
+        """Poll getState() until ``state``; progress line every 10 s; Ctrl+C interrupts
+        the sleep (KeyboardInterrupt propagates)."""
+        timeout = self.state_timeout if timeout is None else float(timeout)
         t0 = self.clock.time()
-        while self.ctrl.getState() != state:
-            if self.clock.time() - t0 > self.state_timeout:
-                raise DaqError(f"DAQ did not reach {state!r} in {self.state_timeout:g} s "
-                               f"(state {self.ctrl.getState()!r})")
-            self.clock.sleep(0.01)
+        t_next = t0 + DAQ_PROGRESS_S
+        while True:
+            st = self.ctrl.getState()
+            if st == state:
+                return
+            now = self.clock.time()
+            if now - t0 > timeout:
+                raise DaqError(f"DAQ did not reach {state!r} in {timeout:g} s (state {st!r})")
+            if now >= t_next:
+                t_next += DAQ_PROGRESS_S
+                try:
+                    self.print(f"  DAQ: waiting for {state!r} ({now - t0:.0f} s of {timeout:g} s, "
+                               f"state {st!r}; Ctrl+C aborts)")
+                except Exception:
+                    pass
+            self.clock.sleep(0.05)
 
     def begin(self, record: bool = True) -> Optional[int]:
         self.ctrl = self.devices.daq
@@ -584,10 +603,10 @@ class DaqRun:
         self.run = (int(self.devices.get_run()) + 1) if record else None
         self.started = True
         self.ctrl.setState('configured')
-        self._wait('configured')
+        self._wait('configured', self.begin_timeout)
         self.ctrl.setRecord(bool(record))
         self.ctrl.setState('running')
-        self._wait('running')
+        self._wait('running', self.begin_timeout)
         return self.run
 
     def running(self) -> bool:
@@ -916,7 +935,7 @@ class ScanEngine:
             if plan.k_manual_ask is None:
                 raise PlanError("k_manual needs k_manual_ask")
             k_manual_rec = self.kreq.manual(plan.k_windows[0].k_req_eV, plan.k_manual_ask)
-        daq = DaqRun(d, clk)
+        daq = DaqRun(d, clk, printer=self.print)
         res.t_start = clk.time()
         try:
             run = daq.begin(plan.record)
