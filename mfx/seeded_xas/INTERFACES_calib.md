@@ -42,7 +42,9 @@ rec.propose(name, value, unit, sigma=None, sigma_reason=None, method=None, runs=
             **payload_fields) -> entry          # pending.<name>; prints x.cal_accept('<name>')
 rec.accept(name, source='live'|'sd', by=None, force=False, reason='', fragment=None) -> entry
 rec.reject(name, reason='')
-rec.accepted(name, allow_stale=False) -> entry | None    # this shift, accepted, not stale
+rec.accepted(name, allow_stale=False, when=None) -> entry | None    # this shift, accepted, not stale
+#   acceptance / acceptance_sase: when defaults to 'start' (the end-of-shift scan never acts on a guard and
+#   never supersedes the start one); when='end' or 'any' to read it
 rec.use(name) -> entry                     # raises GuardError if missing/stale, StaleCalibration if other shift
 rec.accepted_list(name), rec.pending(name), rec.ledger(name), rec.has_constants()
 rec.show(name=None, ami=False, settings=None, printer=None) -> str      # x.cal_show / x.cal_show(ami=True)
