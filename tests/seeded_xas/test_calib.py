@@ -70,7 +70,7 @@ def test_switch_from_test_to_real_shift(tmp_path):
     assert new.shift_id == '20261204N'
     assert new.latest_path.exists()
     assert new.events('set_shift')[0]['detail']['old'] == test_id
-    assert fired == ['set_shift 20261204N']
+    assert fired == [] and new.on_ami_trigger is old.on_ami_trigger   # caller writes after switching
     # TEST record stays in its own folder, nothing moved
     assert old.latest_path.exists()
     assert json.loads(old.latest_path.read_text())['shift_id'] == test_id
@@ -203,6 +203,9 @@ def test_accept_sd_fragment(tmp_path):
     assert 'extra_field_from_arp' in txt
     e = rec.accept('dccm_offset', source='sd')
     assert e['source'] == 'sd' and e['value'] == 1.38
+    assert not [k for k in e if k.startswith('_')] and e['fragment_file'].endswith('run0012_dccm_offset.json')
+    rec.add_scan({'scan_id': 'x', 'run': 12, 'kind': 's4_dccm_foil'})
+    assert json.loads(rec.latest_path.read_text())['scans'][0]['run'] == 12
     # the fragment file is untouched
     assert json.loads(calib.fragment_path(rec.shift_dir, 12, 'dccm_offset').read_text())['status'] == 'pending'
     assert rec.pending('dccm_offset') is not None             # live candidate stays pending

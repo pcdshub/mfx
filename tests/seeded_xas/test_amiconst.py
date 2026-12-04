@@ -345,3 +345,48 @@ def test_show_keys_matches_node(tmp_path):
     txt = amiconst.show_keys(rec, fx.sample_settings())
     keys = [l.split()[0] for l in txt.splitlines()[1:]]
     assert tuple(keys) == amiconst.ORDER
+
+
+def test_writer_follows_engine_running_flag(tmp_path):
+    rec = empty_rec(tmp_path)
+    lines = []
+
+    class Eng:
+        running = False
+        on_scan_end = []
+    eng = Eng()
+    from mfx.seeded_xas.profile import MFX_PROFILE
+    w = amiconst.AmiConstWriter.for_profile(MFX_PROFILE, lambda: rec, calib.Settings, printer=lines.append,
+                                            scan_running_fn=lambda: eng.running)
+    eng.on_scan_end.append(lambda res: w.scan_ended())
+    eng.running = True
+    assert w.request('dark jungfrau run 1') is None
+    p = rec.shift_dir / 'ami' / ('ami_constants_%s.py' % fx.SID)
+    assert not p.exists()
+    eng.running = False
+    for cb in eng.on_scan_end:
+        cb(None)
+    assert p.exists() and w.deferred == []
+
+
+def test_user_style_set_shift_writes_new_folder(tmp_path):
+    """02 T2.32 / 05 T2.16 wiring: TEST id at 15:00, then x.set_shift."""
+    t = fx.t_local('2026-12-04 15:00')
+    sid0 = calib.current_shift(t)
+    state = {}
+    state['rec'] = calib.CalibrationRecord.open(tmp_path / ('shift_%s' % sid0), sid0, printer=QUIET)
+    state['settings'] = state['rec'].restore_settings()
+    lines = []
+    w = amiconst.AmiConstWriter(lambda: state['rec'], lambda: state['settings'], printer=lines.append)
+    state['rec'].on_ami_trigger = w.request
+    w.request('User()')
+    state['rec'] = calib.switch_shift(state['rec'], fx.SID, tmp_path / ('shift_%s' % fx.SID), now=t,
+                                      reason='early', printer=QUIET)
+    state['settings'] = state['rec'].restore_settings()
+    w.request('set_shift %s' % fx.SID)
+    p = tmp_path / ('shift_%s' % fx.SID) / 'ami' / ('ami_constants_%s.py' % fx.SID)
+    out = amiconst.exec_node(p.read_text())
+    assert out['c']['shift_id'] == fx.SID and out['c']['beam_mode'] == 'sase'
+    assert (tmp_path / ('shift_%s' % sid0) / 'ami' / ('ami_constants_%s.py' % sid0)).exists()
+    state['rec'].log_note('DARK jungfrau run 5')             # hook carried over to the new record
+    assert amiconst.exec_node(p.read_text())['c']['jf_dark_run'] == 5

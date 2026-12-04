@@ -695,7 +695,7 @@ class CalibrationRecord:
     so RefJumpWatch and the console can call in concurrently.
 
     Hook: ``self.on_ami_trigger`` (callable(trigger: str) or None) is called
-    after every accept, settings change, DARK note and set_shift event, so
+    after every accept, settings change, DARK note and invalidation, so
     the User can rewrite the AMI constants file in one place. Exceptions in
     the hook are caught and printed.
     """
@@ -908,6 +908,14 @@ class CalibrationRecord:
         return self.settings_change('forced:%s' % method, None, '; '.join(unmet), reason=reason,
                                     forced=True, fire=False)
 
+    def add_scan(self, summary: dict) -> dict:
+        """Append a ``scans[]`` summary {scan_id, run, kind, sample, beam_mode,
+        level, map_mode, n_points, n_ok, n_retry, n_flag, s_per_point}."""
+        with self.lock:
+            self.data.setdefault('scans', []).append(dict(summary))
+            self.save()
+        return summary
+
     def set_first_use(self, path: str, passed, run=None, detail=None) -> dict:
         ent = {'passed': passed, 't_utc': self._now(), 'run': run, 'detail': detail}
         with self.lock:
@@ -1046,7 +1054,8 @@ class CalibrationRecord:
                 ent['source'] = 'sd'
                 ent.setdefault('id', self._new_id(name))
                 ent['fragment_file'] = src.get('_file')
-                ent.pop('_file', None)
+                for k in [k for k in ent if k.startswith('_')]:
+                    ent.pop(k, None)
             probs = validate_entry(ent, self.shift_id, name)
             if probs:
                 raise CalibError('%s refused: %s' % (name, '; '.join(probs)))
@@ -1634,8 +1643,10 @@ def switch_shift(current: Optional[CalibrationRecord], new_id: str, new_shift_di
     stands (a TEST record stays in its own folder), opens or creates the new
     shift's record, appends the ``set_shift`` event to it. Nothing moves
     between shifts. Raises GuardError on refusal. The caller restores
-    settings (``new.restore_settings()``), writes hutch_mfx.json and the AMI
-    constants file (``new.on_ami_trigger`` is fired with ``set_shift``)."""
+    settings (``new.restore_settings()``), writes hutch_mfx.json, makes
+    ``new`` its current record and then writes the AMI constants file
+    (``writer.request('set_shift <id>')``); the hook is carried over to
+    ``new`` but not fired here."""
     cur_id = current.shift_id if current is not None else ''
     hard, soft = set_shift_problems(new_id, now, shifts, scan_running,
                                     current.has_constants() if current is not None else False, cur_id)
@@ -1655,7 +1666,8 @@ def switch_shift(current: Optional[CalibrationRecord], new_id: str, new_shift_di
     new._elog(msg, tag='shift')
     if soft:
         new.settings_change('forced:set_shift', cur_id, new_id, reason=reason, forced=True, fire=False)
-    new._fire('set_shift %s' % new_id)
+    # The AMI hook is NOT fired here: the caller first makes ``new`` its
+    # current record, then requests the write ('set_shift <id>').
     return new
 
 

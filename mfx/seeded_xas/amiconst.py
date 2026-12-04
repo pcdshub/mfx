@@ -610,12 +610,18 @@ class AmiConstWriter:
 
     ``record_fn`` / ``settings_fn``: callables returning the current
     CalibrationRecord and Settings (so a set_shift that replaces the record
-    is seen). ``folder_fn`` returns the shift folder. Thread-safe; never
-    raises from ``request`` (prints ``FAIL ...``)."""
+    is seen). ``folder_fn`` returns the shift folder. ``scan_running_fn``
+    (optional, e.g. ``lambda: engine.running``) is OR-ed with the explicit
+    scan_started/scan_ended state; wire ``engine.on_scan_end.append(lambda
+    res: writer.scan_ended())`` so queued triggers flush at scan end.
+    ``AmiConstWriter.for_profile(profile, ...)`` takes the mirror path and
+    BLD names from the hutch profile. Thread-safe; never raises from
+    ``request`` (prints ``FAIL ...``)."""
 
     def __init__(self, record_fn: Callable, settings_fn: Callable, folder_fn: Optional[Callable] = None,
                  mirror: Optional[str] = None, printer: Callable = print, post: Optional[Callable] = None,
-                 bld_names: Optional[dict] = None, clock: Optional[Callable[[], float]] = None):
+                 bld_names: Optional[dict] = None, clock: Optional[Callable[[], float]] = None,
+                 scan_running_fn: Optional[Callable[[], bool]] = None):
         self.record_fn = record_fn
         self.settings_fn = settings_fn
         self.folder_fn = folder_fn or (lambda: self.record_fn().shift_dir)
@@ -624,14 +630,29 @@ class AmiConstWriter:
         self.post = post
         self.bld_names = bld_names
         self.clock = clock or time.time
+        self.scan_running_fn = scan_running_fn
         self.lock = threading.RLock()
         self._scan = False
         self.deferred = []             # type: List[str]
         self.last = None               # type: Optional[dict]
 
+    @classmethod
+    def for_profile(cls, profile, record_fn: Callable, settings_fn: Callable, **kw) -> 'AmiConstWriter':
+        kw.setdefault('mirror', getattr(profile, 'ami_constants_mirror', None))
+        kw.setdefault('bld_names', getattr(profile, 'bld_names', None))
+        return cls(record_fn, settings_fn, **kw)
+
     @property
     def scan_running(self) -> bool:
-        return self._scan
+        if self._scan:
+            return True
+        fn = self.scan_running_fn
+        if fn is None:
+            return False
+        try:
+            return bool(fn())
+        except Exception:
+            return False
 
     def scan_started(self):
         with self.lock:
@@ -661,7 +682,7 @@ class AmiConstWriter:
 
     def request(self, trigger: str, post: bool = False) -> Optional[Path]:
         with self.lock:
-            if self._scan:
+            if self.scan_running:
                 self.deferred.append(trigger)
                 self.print('AMI constants write (%s) deferred to the end of the running scan' % trigger)
                 return None
