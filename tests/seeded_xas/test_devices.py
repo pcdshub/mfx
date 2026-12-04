@@ -178,8 +178,24 @@ def test_move_dccm_settles_and_logs():
     assert out['settled'] and abs(out['rbv_eV'] - 7120.0) < 0.05
     assert out['t_done'] - out['t_move_start'] == pytest.approx(1.0 + 0.4 * 2.0, abs=0.01)
     w = dev.writes[-1]
-    assert w['target'] == P.dccm_cmd and w['kind'] == 'move' and w['timeout'] == 30.0
+    # first move of a session: the 300 s class timeout (B1)
+    assert w['target'] == P.dccm_cmd and w['kind'] == 'move' and w['timeout'] == 300.0
     assert dev.dccm_setpoint_eV() == pytest.approx(7120.0)
+    dev.move_dccm(7122.0)
+    assert dev.writes[-1]['timeout'] == pytest.approx(32.0)     # 30 s + 1 s/eV
+
+
+def test_dccm_timeout_scales_never_short_for_large_moves():
+    """B1: 9 keV park -> 7117 eV must not get 30 s (ophyd stop() halts the PLC mid-move)."""
+    dev = sim(dccm='IN')
+    dev.world.dccm.energy.setpoint_keV = 9.0
+    assert dev.dccm_timeout_for(7117.0) == 300.0          # first move of the session
+    dev._dccm_moves = 1
+    assert dev.dccm_timeout_for(7117.0) == 300.0          # > 20 eV
+    assert dev.dccm_timeout_for(7117.0, timeout=5.0) == 300.0
+    assert dev.dccm_timeout_for(8990.0) == pytest.approx(40.0)
+    assert dev.dccm_timeout_for(8999.5, timeout=5.0) == pytest.approx(30.5)
+    assert dev.dccm_timeout_for(8999.5, timeout=60.0) == 60.0
 
 
 def test_move_dccm_timeout_and_noisy():

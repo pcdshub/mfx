@@ -642,8 +642,10 @@ def dccm_in(s: Session, e_dccm=None, timeout=60.0) -> StepResult:
         return _done(s, 'dccm_in', False, out['reason'], values=out)
     off, ok = dccm_offset(s)
     e = float(e_dccm) if e_dccm is not None else XANES_K_CENTER_EV - off
-    mv1 = s.dev.move_dccm(e - sc.DCCM_APPROACH_EV)
-    mv = s.dev.move_dccm(e)
+    # B1: the first move after an insertion can be from the 9 keV park (~40 s): 300 s
+    tmo = s.profile.dccm_class_timeout_s
+    mv1 = s.dev.move_dccm(e - sc.DCCM_APPROACH_EV, timeout=tmo)
+    mv = s.dev.move_dccm(e, timeout=tmo)
     s.rec.event('dccm_in', **{k: out.get(k) for k in ('att_mfx_before', 'att_mfx_after', 'att_to_1_s',
                                                       'wave8_before', 'wave8_after', 'sent_insert')})
     if had_out and out['sent_insert']:

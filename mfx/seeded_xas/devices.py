@@ -256,6 +256,11 @@ def check_dccm(dccm) -> List[str]:
 
 PROTECTED = ('vernier', 'k', 'seed')
 
+# DCCM move timeouts (B1): large or first moves use the 300 s class timeout
+DCCM_LARGE_MOVE_EV = 20.0
+DCCM_MIN_TIMEOUT_S = 30.0
+DCCM_TIMEOUT_S_PER_EV = 1.0
+
 
 class Devices:
     """
@@ -283,6 +288,7 @@ class Devices:
         # the interlock is enforced on every non-simulated Devices, whatever ``live`` says
         self.interlock = WriteInterlock(live=(world is None), shift_active=shift_active)
         self.alerts: List[str] = []
+        self._dccm_moves = 0          # DCCM moves this session (first move: 300 s timeout, B1)
 
     # -- builders ------------------------------------------------------------
     @classmethod
@@ -510,6 +516,25 @@ class Devices:
             return self.world.dccm.energy.setpoint_keV * 1000.0
         return _f(self.get(self.profile.dccm_cmd)) * 1000.0
 
+    def dccm_timeout_for(self, e_sp_eV: float, timeout: Optional[float] = None) -> float:
+        """
+        Timeout of one DCCM move (B1). An ophyd timeout calls ``stop()`` and halts the
+        PLC mid-move, so never let it be short for a long move:
+        the first move of a session, a move from an unreadable setpoint, or a move
+        larger than ``DCCM_LARGE_MOVE_EV`` get ``dccm_class_timeout_s`` (300 s);
+        every other move gets at least 30 s + 1 s/eV of step (and at least the
+        requested ``timeout`` / ``dccm_move_timeout_s``).
+        """
+        p = self.profile
+        req = p.dccm_move_timeout_s if timeout is None else float(timeout)
+        cur = self.dccm_setpoint_eV()
+        if self._dccm_moves == 0 or not math.isfinite(cur):
+            return max(req, p.dccm_class_timeout_s)
+        step = abs(float(e_sp_eV) - cur)
+        if step > DCCM_LARGE_MOVE_EV:
+            return max(req, p.dccm_class_timeout_s)
+        return max(req, DCCM_MIN_TIMEOUT_S + DCCM_TIMEOUT_S_PER_EV * step)
+
     def move_dccm(self, e_sp_eV: float, timeout: Optional[float] = None) -> Dict[str, Any]:
         """
         ``dccm.energy.move(E_sp / 1000, wait=True, timeout=dccm_move_timeout_s)`` (7.5),
@@ -518,9 +543,10 @@ class Devices:
         rbv_eV, rbv2_eV). Raises DCCMTimeout on a move timeout; PLC errors propagate.
         """
         p = self.profile
-        timeout = p.dccm_move_timeout_s if timeout is None else float(timeout)
+        timeout = self.dccm_timeout_for(e_sp_eV, timeout)
         t0 = self.clock.time()
         self._log(p.dccm_cmd, e_sp_eV / 1000.0, 'move', timeout=timeout)
+        self._dccm_moves += 1
         try:
             self.dccm.energy.move(e_sp_eV / 1000.0, wait=True, timeout=timeout)
         except Exception as e:
