@@ -194,17 +194,55 @@ class SimMeanReader:
 class PyEpicsCA:
     """caget/caput with explicit timeouts (ophyd 1.10 lacks the later timeout fixes, 10 item 9)."""
 
-    def __init__(self):
-        import epics
-        self.epics = epics
+    CONNECTION_TIMEOUT_S = 1.0      # pyepics default is 5 s per call on a dead PV (review M2)
+    DEAD_CACHE_S = 5.0              # a PV that did not connect is not searched again for 5 s
+
+    def __init__(self, epics_mod=None, clock=None):
+        if epics_mod is None:
+            import epics as epics_mod
+        self.epics = epics_mod
+        self._now = clock.time if clock is not None else _time.monotonic
+        self._dead: Dict[str, float] = {}
+
+    def _is_connected(self, pv) -> bool:
+        try:
+            return bool(self.epics.get_pv(pv, connect=False).connected)
+        except Exception:
+            return False
+
+    def _skip_dead(self, pv) -> bool:
+        """True while ``pv`` is in the not-connected cache (and still not connected)."""
+        t = self._dead.get(pv)
+        if t is None:
+            return False
+        if self._now() < t and not self._is_connected(pv):
+            return True
+        self._dead.pop(pv, None)
+        return False
+
+    def _mark(self, pv, result):
+        if result is None and not self._is_connected(pv):
+            self._dead[pv] = self._now() + self.DEAD_CACHE_S
+            logger.warning(f"{pv} not connected (cached as dead for {self.DEAD_CACHE_S:g} s)")
 
     def get(self, pv, timeout=1.0, as_string=False):
-        return self.epics.caget(pv, timeout=timeout, as_string=as_string)
+        if self._skip_dead(pv):
+            return None
+        v = self.epics.caget(pv, timeout=timeout, as_string=as_string,
+                             connection_timeout=min(float(timeout), self.CONNECTION_TIMEOUT_S))
+        self._mark(pv, v)
+        return v
 
     def put(self, pv, value, wait=True, timeout=2.0):
-        ok = self.epics.caput(pv, value, wait=wait, timeout=timeout)
-        if ok is None or ok is False:
-            raise DeviceError(f"caput {pv} = {value} failed (not connected?)")
+        if self._skip_dead(pv):
+            raise DeviceError(f"caput {pv} = {value}: PV not connected (searched in the last "
+                              f"{self.DEAD_CACHE_S:g} s)")
+        ok = self.epics.caput(pv, value, wait=wait, timeout=timeout,
+                              connection_timeout=self.CONNECTION_TIMEOUT_S)
+        self._mark(pv, ok)
+        if ok is None or ok is False or (isinstance(ok, int) and not isinstance(ok, bool) and ok < 0):
+            raise DeviceError(f"caput {pv} = {value} failed (returned {ok!r}: not connected or "
+                              f"put timeout)")
         return ok
 
     def connected(self, pv, timeout=2.0):

@@ -59,3 +59,59 @@ def test_b3_s3_pink_test_runs_with_dead_dg2(tmp_path):
     _dead_dg2(s.dev)
     r = steps.s3_crl_align(s, (4, 5, 6), test=True)
     assert r.values.get('exception') is None
+
+
+# ---------------------------------------------------------------- M2
+
+class _FakeEpics:
+    def __init__(self, live=()):
+        self.live = dict(live)
+        self.calls = []
+        self.now = 0.0
+
+    class _PV:
+        def __init__(self, ok):
+            self.connected = ok
+
+    def get_pv(self, pv, connect=False):
+        return self._PV(pv in self.live)
+
+    def caget(self, pv, timeout=5.0, as_string=False, connection_timeout=5.0, **kw):
+        self.calls.append(('get', pv, timeout, connection_timeout))
+        return self.live.get(pv)
+
+    def caput(self, pv, value, wait=False, timeout=60.0, connection_timeout=5.0):
+        self.calls.append(('put', pv, timeout, connection_timeout))
+        if pv not in self.live:
+            return None
+        return self.live[pv] if isinstance(self.live[pv], int) and self.live[pv] < 0 else 1
+
+
+class _Clk:
+    def __init__(self):
+        self.t = 0.0
+
+    def time(self):
+        return self.t
+
+
+def test_m2_connection_timeout_and_dead_cache():
+    from mfx.seeded_xas.devices import DeviceError, PyEpicsCA
+    ep, clk = _FakeEpics(live={'OK:PV': 3.0, 'BADPUT:PV': -1}), _Clk()
+    ca = PyEpicsCA(epics_mod=ep, clock=clk)
+    assert ca.get('OK:PV') == 3.0
+    assert ep.calls[-1][3] <= 1.0                     # connection_timeout passed, <= 1 s
+    assert ca.get('DEAD:PV') is None
+    n = len(ep.calls)
+    for _ in range(20):                               # cached: no CA search for 5 s
+        assert ca.get('DEAD:PV') is None
+    assert len(ep.calls) == n
+    with pytest.raises(DeviceError):
+        ca.put('DEAD:PV', 1)
+    assert len(ep.calls) == n
+    clk.t = 6.0
+    assert ca.get('DEAD:PV') is None and len(ep.calls) == n + 1   # searched again after 5 s
+    ca.put('OK:PV', 1.0)
+    assert ep.calls[-1][0] == 'put' and ep.calls[-1][3] <= 1.0
+    with pytest.raises(DeviceError):                  # MINOR 3: a negative caput return is a failure
+        ca.put('BADPUT:PV', 1)
