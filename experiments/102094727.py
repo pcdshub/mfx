@@ -287,7 +287,26 @@ class User:
             opened = self._dev.interlock.open_from_first_use(fu)
             if opened:
                 print(f"write locks open from first use: {opened}")
+            self._restore_machine()
         return self._dev
+
+    def _restore_machine(self):
+        """After a session restart the ACR list / K cap in mfx.undulator_timing are back at their module
+        defaults: restore them from this shift's record (set by x.first_use_k) (review MINOR 8)."""
+        try:
+            m = self.rec.data.get('machine') or {}
+            acr, kmax = m.get('acr_list_eV'), m.get('k_max_eV')
+            if not acr or len(acr) != 3:
+                return None
+            import mfx.undulator_timing as ut
+            if tuple(float(v) for v in acr) == tuple(ut.ACR_LIST_EV) and (kmax is None or kmax == ut.K_MAX_EV):
+                return None
+            out = ut.set_acr_list(*acr, k_max=kmax)
+            print(f"ACR list / K max restored from this shift's record: {out}")
+            return out
+        except Exception as e:
+            print(f"WARNING ACR list not restored from the record: {e!r} (x.first_use_k(acr_list=...) sets it)")
+            return None
 
     def _session(self):
         if self._sess is None:

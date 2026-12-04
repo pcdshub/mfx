@@ -162,3 +162,21 @@ def test_test_id_loud_line_before_shift(ns, tmp_path, capsys, monkeypatch):
     finally:
         if u.watch:
             u.watch.stop()
+
+
+def test_acr_list_restored_after_restart(ns, tmp_path):
+    """Review MINOR 8: a new User() on the same shift restores the ACR list / K cap from the record."""
+    import mfx.undulator_timing as ut
+    from mfx.seeded_xas.devices import Devices
+    dev = Devices.simulated('nominal', dccm='IN', results_home=str(tmp_path / 'home'))
+    u = ns['User'](live=False, results_root=tmp_path, shift_id='DRYRUN20261204', devices=dev)
+    try:
+        u.rec.set_block(('machine',), dict(acr_list_eV=[7040.0, 7200.0, 0.5], k_max_eV=7200.0))
+        ut.set_acr_list(7064.0, 7144.0, 0.5, k_max=7124.0)           # module defaults after a restart
+        assert u._restore_machine() is not None
+        assert tuple(ut.ACR_LIST_EV) == (7040.0, 7200.0, 0.5) and ut.K_MAX_EV == 7200.0
+        assert u._restore_machine() is None                           # already equal: no change
+    finally:
+        ut.set_acr_list(7064.0, 7144.0, 0.5, k_max=7124.0)
+        if u.watch:
+            u.watch.stop()
