@@ -706,13 +706,13 @@ class SimPulsePicker:
 
     def open(self, wait=False, **k):
         w = self.world
-        w.log_write('MFX:DIA:MMS:16', 'OPEN', 'motor', device='pulse_picker')
+        w.log_write('mfx_pulsepicker', 'OPEN', 'motor', device='pulse_picker')
         self._pos = 'OPEN'
         self.log.append((w.now(), 'OPEN'))
 
     def close(self, wait=False, **k):
         w = self.world
-        w.log_write('MFX:DIA:MMS:16', 'CLOSED', 'motor', device='pulse_picker')
+        w.log_write('mfx_pulsepicker', 'CLOSED', 'motor', device='pulse_picker')
         if 'pp_stuck' not in w.scenario:
             self._pos = 'CLOSED'
         self.log.append((w.now(), 'CLOSED' if self._pos == 'CLOSED' else 'CLOSE_FAILED'))

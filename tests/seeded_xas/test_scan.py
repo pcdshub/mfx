@@ -146,7 +146,7 @@ def test_full_subscan_xanes_points_record(tmp_path):
     assert len(lines) == 51 and json.loads(lines[0])['scan_id'] == res.scan_id
     # only allowed writes (D35): SET1, SET2, DCCM energy, pulse picker, DAQ
     targets = {x['target'] for x in w.writes}
-    allowed = {dev.profile.vernier_pv, dev.profile.k_pv, dev.profile.dccm_cmd, 'MFX:DIA:MMS:16',
+    allowed = {dev.profile.vernier_pv, dev.profile.k_pv, dev.profile.dccm_cmd, 'mfx_pulsepicker',
                'DAQ', 'DAQ:record'}
     assert targets <= allowed, targets - allowed
     assert not any(x['target'] == dev.profile.att_mfx_rdes_pv for x in w.writes)

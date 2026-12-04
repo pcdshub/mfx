@@ -605,11 +605,11 @@ class Devices:
             return None
 
     def pp_open(self):
-        self._log('pulse_picker', 'OPEN', 'motor')
+        self._log(self.profile.pulse_picker, 'OPEN', 'motor')
         self.pp.open()
 
     def pp_close(self, wait: bool = False):
-        self._log('pulse_picker', 'CLOSED', 'motor')
+        self._log(self.profile.pulse_picker, 'CLOSED', 'motor')
         try:
             self.pp.close(wait=wait)
         except TypeError:
