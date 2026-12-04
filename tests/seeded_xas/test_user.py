@@ -109,3 +109,31 @@ def test_results_root_candidates(ns, tmp_path):
     p = MFX_PROFILE.with_changes(results_root_candidates=('/proc/nope/{experiment}', str(tmp_path / '{experiment}')))
     root, errs = ns['_pick_results_root'](p, 'TEST20261204')
     assert root == tmp_path / 'mfx102094727' and errs
+
+
+def test_ctrl_c_mid_scan_ends_run(ns, tmp_path, capsys):
+    """Ctrl+C inside a scan: the engine ends the DAQ run (aborted rows); the User never raises."""
+    from mfx.seeded_xas.devices import Devices
+    from mfx.seeded_xas import steps
+    dev = Devices.simulated('nominal', dccm='IN', results_home=str(tmp_path / 'home'))
+    u = ns['User'](results_root=tmp_path, devices=dev, ask=lambda p: 'yes')
+    try:
+        s = u._session()
+        n = [0]
+        orig = dev.read_mean
+
+        def boom(*a, **k):
+            n[0] += 1
+            if n[0] == 20:
+                raise KeyboardInterrupt
+            return orig(*a, **k)
+        dev.read_mean = boom
+        r = u.s7_k_offset()
+        assert dev.world.daq.getState() == 'configured'
+        assert dev.world.daq.step_calls == []
+        csv = s.rec.data['scans'][-1]['points_csv']
+        kinds = [x['kind'] for x in steps.sc.read_points(csv)]
+        assert 'aborted' in kinds and kinds[-1] == 'run_end'
+        assert r is not None
+    finally:
+        u.watch and u.watch.stop()
