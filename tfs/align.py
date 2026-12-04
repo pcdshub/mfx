@@ -46,6 +46,13 @@ that is illegal alone is aligned with the fewest lenses already aligned that mak
 their aligned positions, or else with a helper lens from outside the combo, taken out at the end. Before each image the code waits for the interlock to clear and puts the transmission
 and pulse picker back. A lens reads In only within IN_DELTA of IN_SET, so IN_DELTA is 1 mm while
 aligning; at the end it asks before writing the aligned y to IN_SET.
+
+Beam block (D75, D78; PP_BLOCK): the pulse picker is closed before every lens or motor move (CLOSED
+within PP_TIMEOUT s, else RuntimeError before the move). _beam_back is the one place that reopens it.
+With the DCCM IN (or its state unreadable) no attenuator is written at all: _beam_back waits for the
+transmission readback to return to 1 (>= ATT_OPEN_MIN; blade 11 is taken out by the TFS PLC itself)
+before restoring the pulse picker, and if it does not within ATT_BACK_TIMEOUT s it leaves the picker
+closed and raises. With the DCCM OUT (pink) _beam_back re-applies the saved transmission as before.
 """
 import contextlib
 import io
@@ -69,6 +76,14 @@ INTERLOCK = "MFX:LENS:BEAM"
 BLADE = "MFX:ATT:11"  # the attenuator blade the interlock puts in
 ALIGN_DELTA = 1.0  # mm, IN_DELTA while a lens is being aligned
 SPOT_FRAMES = 50  # frames averaged for the spot and the all-lenses-out image (10 s at 5 Hz)
+
+PP_BLOCK = True  # D75 marker: the pulse picker is the beam block during lens moves (x.s3_crl_align checks it)
+DCCM_STATE = "SP1L0:DCCM:MMS:STATE:GET_RBV"  # mbbi: 0 UNKNOWN, 1 OUT, 2 IN
+DCCM_STATE_IN = 2
+PP_TIMEOUT = 10.0  # s, for the pulse picker to read CLOSED before a move
+ATT_OPEN_MIN = 0.99  # transmission readback that counts as 1 (att_mfx_open_min)
+ATT_BACK_TIMEOUT = 10.0  # s, for the readback to return to 1 after a lens move, DCCM IN (D78)
+ATT_ALERT = "attenuator readback not 1 after lens move; reset from the TFS/attenuator screen"
 
 
 # -- image analysis -----------------------------------------------------------------------------
@@ -309,35 +324,98 @@ def _recording():
 
 
 _SAVED = {}  # the transmission and pulse picker state when the alignment started
+_DCCM = {"in": None}  # align_lenses/align_lens `dccm_in`: None reads DCCM_STATE, else a bool or a callable
+
+
+def _devices():
+    """The MFX attenuator and pulse picker."""
+    from mfx.db import mfx_attenuator as att, mfx_pulsepicker as pp
+
+    return att, pp
+
+
+def _dccm_in():
+    """True if the DCCM reads IN or its state cannot be read (D78: then no attenuator write)."""
+    source = _DCCM["in"]
+    try:
+        if source is None:
+            state = caget(DCCM_STATE, timeout=2.0)
+            return state is None or int(state) != 1  # 1 OUT; 2 IN, 0 UNKNOWN or no answer count as IN
+        value = source() if callable(source) else source
+        return value is None or bool(value)
+    except Exception as error:  # noqa: BLE001  unreadable counts as IN
+        print(f"DCCM state unreadable ({error}): taken as IN, no attenuator write")
+        return True
+
+
+def _att_readback(att):
+    try:
+        return float(att.position)
+    except Exception:  # noqa: BLE001
+        return float("nan")
+
+
+def _block_beam():
+    """
+    D75: close the pulse picker before a lens or motor move; wait up to PP_TIMEOUT s for CLOSED. Not
+    CLOSED raises before the move, the beam left as it is. No attenuator write.
+    """
+    _, pp = _devices()
+    if pp.position == "CLOSED":
+        return
+    pp.close(wait=True)
+    deadline = time.monotonic() + PP_TIMEOUT
+    while pp.position != "CLOSED":
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"pulse picker reads {pp.position}, not CLOSED, {PP_TIMEOUT:g} s after close(): "
+                               f"no lens move made; check the pulse picker from its screen and run again")
+        time.sleep(0.05)
 
 
 def _save_beam():
     """Save the transmission and the pulse picker's state, which _beam_back puts back."""
-    from mfx.db import mfx_attenuator as att, mfx_pulsepicker as pp
+    att, pp = _devices()
 
     _SAVED.update(att=float(caget(att.prefix + ":COM:R_DES")), pp=pp.position)
-    print(f"saved: att {_SAVED['att']:.3g}, pulse picker {_SAVED['pp']}")
+    print(f"saved: att {_SAVED['att']:.3g}, pulse picker {_SAVED['pp']}; beam block: pulse picker (D75)")
+
+
+def _wait_att_back(att):
+    """DCCM IN (D78): wait for the transmission readback to return to 1, writing nothing. Raises if it does not."""
+    deadline = time.monotonic() + ATT_BACK_TIMEOUT
+    while not _att_readback(att) >= ATT_OPEN_MIN:
+        if time.monotonic() > deadline:
+            message = (f"ALERT: {ATT_ALERT} (transmission {_att_readback(att):.3g} after {ATT_BACK_TIMEOUT:g} s; "
+                       f"pulse picker kept closed; DCCM IN: no attenuator write)")
+            print(message)
+            raise RuntimeError(message)
+        time.sleep(0.05)
 
 
 def _beam_back():
     """
-    Wait for the lens interlock to clear, then take blade 11 out if it is in, by re-applying the
-    saved transmission, and put the pulse picker back as saved, as lens_minder does after a lens move.
+    Wait for the lens interlock to clear, then put the pulse picker back as saved. DCCM IN (or unreadable):
+    no attenuator write; wait for the transmission readback to return to 1 (blade 11 out by the TFS PLC),
+    else the pulse picker stays closed and it raises (D78). DCCM OUT: take blade 11 out if it is in, by
+    re-applying the saved transmission, as lens_minder does after a lens move.
     """
-    from mfx.db import mfx_attenuator as att, mfx_pulsepicker as pp
+    att, pp = _devices()
 
     _wait_for(INTERLOCK + ":FAULTED", 0)
-    deadline = time.monotonic() + 30.0
-    while att.done.get() != att.done_value:  # COM:STATUS: the interlock may still be putting blade 11 in
-        if time.monotonic() > deadline:
-            raise TimeoutError("attenuator still moving after 30 s")
-        time.sleep(0.05)
-    if caget(BLADE + ":STATE", as_string=True) == "IN":
-        att.mv(_SAVED.get("att", caget(att.prefix + ":COM:R_DES")), wait=True)
-        while caget(BLADE + ":STATE", as_string=True) != "OUT":
+    if _dccm_in():
+        _wait_att_back(att)
+    else:
+        deadline = time.monotonic() + 30.0
+        while att.done.get() != att.done_value:  # COM:STATUS: the interlock may still be putting blade 11 in
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{BLADE} not OUT after 30 s")
+                raise TimeoutError("attenuator still moving after 30 s")
             time.sleep(0.05)
+        if caget(BLADE + ":STATE", as_string=True) == "IN":
+            att.mv(_SAVED.get("att", caget(att.prefix + ":COM:R_DES")), wait=True)
+            while caget(BLADE + ":STATE", as_string=True) != "OUT":
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{BLADE} not OUT after 30 s")
+                time.sleep(0.05)
     state = _SAVED.get("pp")
     if state in ("OPEN", "CLOSED") and pp.position != state:
         print(f"pulse picker {pp.position}, back to {state}")
@@ -350,6 +428,7 @@ def _readback(motor):
 
 
 def _move(motor, target):
+    _block_beam()
     motor.mv(target, wait=True)
     _wait_stopped(motor)
 
@@ -366,17 +445,21 @@ def _step_by(motor, distance):
 
 def _insert(lens):
     """Insert, then wait for y to stop: lens.insert(wait=True) returns as soon as the lens reads In."""
+    _block_beam()
     lens.insert(wait=True)
     _wait_stopped(lens.y)
 
 
 def _remove(lens):
+    _block_beam()
     lens.remove(wait=True)
     _wait_stopped(lens.y)
 
 
 def _together(task, items):
     """task(item) for every item at once, each in its own thread: ladders travel together."""
+    if items:
+        _block_beam()  # once, before the threads (each move checks it again)
     with ThreadPoolExecutor(max_workers=max(1, len(items))) as pool:
         list(pool.map(task, items))
 
@@ -731,26 +814,32 @@ def _align_ring(lens, camera, spot, step=0.05, iterations=6, max_move=0.2, toler
 _METHODS = {"ring": _align_ring, "centroid": _align_centroid}
 
 
-def align_lens(tfs, lens, camera, method="ring", write_in_set=None, **kwargs):
+def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None, **kwargs):
     """
     Align one TFS lens (e.g. tfs.tfs_06), as align_lenses does, then put the lenses that were in back,
     each at its x and y. Raises before anything moves if the lens alone would fault the interlock:
-    align it with align_lenses and a lens legal alone.
+    align it with align_lenses and a lens legal alone. `dccm_in` as for align_lenses.
     """
     removed = {other: (_readback(other.x), _readback(other.y))
                for other in tfs.tfs_lenses if other is not lens and not other.removed}
     prefocus = [p for p in tfs.xrt_lenses if p.inserted]
-    align_lenses(tfs, [lens], camera, method, write_in_set, partners=False, **kwargs)
-    _put_back(removed)
-    for p in prefocus:
-        p.insert(wait=True)
-    _beam_back()
+    align_lenses(tfs, [lens], camera, method, write_in_set, partners=False, dccm_in=dccm_in, **kwargs)
+    _DCCM["in"] = dccm_in
+    try:
+        _put_back(removed)
+        for p in prefocus:
+            _block_beam()
+            p.insert(wait=True)
+        _beam_back()
+    finally:
+        _DCCM["in"] = None
 
 
 # -- a combo ------------------------------------------------------------------------------------
 
 
-def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners=True, ask=True, **kwargs):
+def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners=True, ask=True, dccm_in=None,
+                 **kwargs):
     """
     Align each TFS lens in `lenses` (a combo's lenses) and leave exactly them in, with the combo's
     prefocus lens, if any. `method` "ring": each lens's ring (a lens with no usable ring keeps
@@ -764,9 +853,18 @@ def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners
     lenses go in together. It prints where each lens was, so a run stopped halfway can be put back
     by hand. When it can't tell a lens's ring from the other circles on DG2, it shows them and asks which
     (`ask` False: that lens keeps its IN_SET). Its frames, motor stops and printout go to a zip in ~.
+
+    Beam block (D75, D78): the pulse picker is closed before every move. `dccm_in` (None: read
+    SP1L0:DCCM:MMS:STATE:GET_RBV each time, 2 = IN; or a bool, or a callable returning one): with the
+    DCCM IN or unreadable no attenuator is written, and the pulse picker reopens only once the
+    transmission readback is back at 1; after 10 s it stays closed and this raises.
     """
-    with _recording():
-        _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs)
+    _DCCM["in"] = dccm_in
+    try:
+        with _recording():
+            _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs)
+    finally:
+        _DCCM["in"] = None
 
 
 def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs):
@@ -788,6 +886,7 @@ def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kw
     try:
         for lens in tfs.xrt_lenses:
             if not lens.removed:
+                _block_beam()
                 lens.remove(wait=True)
         _together(_remove, [lens for lens in tfs.tfs_lenses if not lens.removed])
         reference = _fresh_image(camera, SPOT_FRAMES, timeout=SPOT_FRAMES)  # all lenses out
@@ -828,6 +927,7 @@ def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kw
             print(f"{helper.attr_name} (a helper) aligned at x {x:.4f}, y {y:.4f}; its IN_SET left at {before[helper][0]:.4f}")
         _finish(aligned, before, write_in_set)
         if prefocus is not None:
+            _block_beam()
             prefocus.insert(wait=True)
             print(f"in: {prefocus.attr_name}")
     finally:

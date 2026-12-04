@@ -17,6 +17,22 @@ from tfs.utils import estimate_beam_fwhm, focal_length, MFX_prefocus_energy_rang
 
 logger = logging.getLogger(__name__)
 
+PP_BLOCK = True  # D75 marker: with the DCCM IN lens_minder blocks the beam with the pulse picker only
+DCCM_STATE = "SP1L0:DCCM:MMS:STATE:GET_RBV"  # mbbi: 0 UNKNOWN, 1 OUT, 2 IN
+ATT_ALERT = "attenuator readback not 1 after lens move; reset from the TFS/attenuator screen"
+
+
+def _dccm_state(dccm_in=None):
+    """'IN', 'OUT' or 'UNKNOWN' (unreadable). `dccm_in`: None reads DCCM_STATE; else a bool or a callable."""
+    try:
+        if dccm_in is None:
+            from epics import caget
+            value = caget(DCCM_STATE, timeout=2.0)
+            return {1: "OUT", 2: "IN"}.get(None if value is None else int(value), "UNKNOWN")
+        value = dccm_in() if callable(dccm_in) else dccm_in
+        return "UNKNOWN" if value is None else ("IN" if value else "OUT")
+    except Exception:
+        return "UNKNOWN"
 
 
 class _BeamLeftClosed(RuntimeError):
@@ -591,9 +607,28 @@ class MFXTransfocator(TransfocatorBase):
         att_timeout=30.0,
         pp_timeout=10.0,
         pp_retries=3,
+        att_block=None,
+        dccm_in=None,
+        att_open_min=0.99,
+        att_back_timeout=10.0,
     ):
         """
         Keep the TFS lens y motors on their setpoints until stopped.
+
+        Beam block with the DCCM IN (D75, D78; ``PP_BLOCK``): ``att_block=None``
+        (default) reads the DCCM state (``dccm_in``: None reads
+        SP1L0:DCCM:MMS:STATE:GET_RBV, 2 = IN; or a bool, or a callable) before
+        each correction. DCCM IN or unreadable: pulse picker only. The
+        attenuator is never written (no att(0), no restore); the lens moves only
+        if the pulse picker reads CLOSED and IDLE within ``pp_timeout``; after
+        the move the transmission readback must return to ``att_open_min``
+        (blade 11 is taken out by the TFS PLC itself) within
+        ``att_back_timeout`` s before the pulse picker is restored. If it does
+        not, the pulse picker is kept closed, the operator is alerted, and no
+        further correction is made until the readback reads 1. DCCM OUT: the
+        1116 att(0) block below. ``att_block=False``: pulse picker only in any
+        state. ``att_block=True``: the att(0) block, allowed only with the DCCM
+        OUT (with the DCCM IN or unreadable the pulse picker only is used).
 
         The y (vertical) motors of the TFS lens stacks drift slowly over time.
         This method polls the selected y motors in a loop and moves any that
@@ -893,19 +928,58 @@ class MFXTransfocator(TransfocatorBase):
             return _pp_wait(lambda: bool(m["dmov"].get()),
                             timeout=10.0 if stop else move_timeout)
 
+        def _att_readback():
+            try:
+                return float(att.position)
+            except Exception:
+                return float("nan")
+
+        def _att_back():
+            """D78: wait (no write) for the transmission readback to return to 1."""
+            return _pp_wait(lambda: _att_readback() >= att_open_min, timeout=att_back_timeout)
+
+        def _pp_only():
+            """(True if this correction blocks with the pulse picker only, DCCM state)."""
+            state = _dccm_state(dccm_in)
+            if att_block is False:
+                return True, state
+            if state != "OUT":
+                if att_block is True:
+                    logger.error(
+                        f"lens_minder: att_block=True refused with the DCCM {state} "
+                        f"(D70, D78); pulse picker only")
+                return True, state
+            return False, state
+
+        halted = {"on": False}  # D78: readback not back at 1 after a correction
+
         def _correct(n, m, setpoint, readback):
+            pp_only, dccm = _pp_only()
             # Read att and pulse picker now, immediately before this move (not
             # when the minder starts), so changes made while it runs are kept.
-            att_prev = _att_target(att.position)
+            att_prev = None if pp_only else _att_target(att.position)
             pp_prev = _pp_state()
+            saved_att = "not saved (no attenuator write)" if pp_only else f"{att_prev:.4g}"
             logger.warning(
                 f"lens_minder: TFS:{n:02d} y ({m['pv']}) RBV={readback:.3f} "
                 f"VAL={setpoint:.3f} (off by {readback - setpoint:+.3f} mm). "
-                f"Saved att={att_prev:.4g}, pulsepicker={pp_prev}."
+                f"Saved att={saved_att}, pulsepicker={pp_prev}. DCCM {dccm}, "
+                f"block: {'pulse picker only' if pp_only else 'pulse picker + att(0)'}."
             )
             sent = False
             try:
-                if close_beam:
+                if close_beam and pp_only:
+                    logger.warning(
+                        f"lens_minder: closing beam: pulsepicker.close() only "
+                        f"(DCCM {dccm}; no attenuator write, D75/D78)"
+                    )
+                    pulsepicker.close()
+                    if not _pp_wait(_pp_closed):
+                        logger.error(
+                            f"lens_minder: beam not confirmed closed by the pulse "
+                            f"picker; skipping TFS:{n:02d} y")
+                        return False
+                elif close_beam:
                     logger.warning(
                         "lens_minder: closing beam: pulsepicker.close(), att(0)"
                     )
@@ -954,37 +1028,73 @@ class MFXTransfocator(TransfocatorBase):
             finally:
                 # never reopen the beam on a lens that is still moving
                 if close_beam and not _lens_idle(n, m, stop=sent):
+                    restore = f"pulsepicker {pp_prev}" if pp_only else \
+                        f"att({att_prev:.4g}), pulsepicker {pp_prev}"
                     logger.error(
                         f"lens_minder: TFS:{n:02d} y still moving; beam left "
-                        f"closed. Check the lens, then restore by hand: "
-                        f"att({att_prev:.4g}), pulsepicker {pp_prev}")
+                        f"closed. Check the lens, then restore by hand: {restore}")
                     raise _BeamLeftClosed(f"TFS:{n:02d} y not idle, beam left closed")
-                logger.warning(
-                    f"lens_minder: restoring att={att_prev:.4g}, pulsepicker={pp_prev}"
-                )
-                try:
-                    _att_set(att_prev)
-                except Exception as ex:
-                    logger.error(f"lens_minder: could not restore attenuator to {att_prev:.4g}: {ex}")
-                try:
-                    _pp_restore(pp_prev)
-                except Exception as ex:
-                    logger.error(f"lens_minder: could not restore pulse picker to {pp_prev}: {ex}")
+                if pp_only:
+                    # D78: no attenuator write; blade 11 is the TFS PLC's own action
+                    if _att_back():
+                        logger.warning(
+                            f"lens_minder: attenuator readback {_att_readback():.3g}; "
+                            f"restoring pulsepicker={pp_prev}")
+                        try:
+                            _pp_restore(pp_prev)
+                        except Exception as ex:
+                            logger.error(f"lens_minder: could not restore pulse picker to {pp_prev}: {ex}")
+                    else:
+                        halted["on"] = True
+                        message = (
+                            f"lens_minder: ALERT: {ATT_ALERT}: readback {_att_readback():.3g} "
+                            f"{att_back_timeout:g} s after TFS:{n:02d} y; pulse picker kept "
+                            f"closed; correction failed; no further correction until the "
+                            f"readback reads 1")
+                        logger.error(message)
+                        print(message)
+                else:
+                    logger.warning(
+                        f"lens_minder: restoring att={att_prev:.4g}, pulsepicker={pp_prev}"
+                    )
+                    try:
+                        _att_set(att_prev)
+                    except Exception as ex:
+                        logger.error(f"lens_minder: could not restore attenuator to {att_prev:.4g}: {ex}")
+                    try:
+                        _pp_restore(pp_prev)
+                    except Exception as ex:
+                        logger.error(f"lens_minder: could not restore pulse picker to {pp_prev}: {ex}")
 
+        start_pp_only, start_dccm = _pp_only()
         logger.warning(
             f"lens_minder: watching y motors of TFS lenses {lenses} every {poll_s} s, "
-            f"tolerance +-{tolerance_mm} mm, close_beam={close_beam}. Ctrl+C to stop."
+            f"tolerance +-{tolerance_mm} mm, close_beam={close_beam}, "
+            f"att_block={att_block}, DCCM {start_dccm} (block: "
+            f"{'pulse picker only' if start_pp_only else 'pulse picker + att(0)'}; "
+            f"read again before each correction). Ctrl+C to stop."
         )
         n_fix = 0
         try:
             while True:
+                if halted["on"]:
+                    if not _att_readback() >= att_open_min:
+                        _time.sleep(poll_s)
+                        continue  # D78: no correction until the readback reads 1
+                    halted["on"] = False
+                    logger.warning(
+                        f"lens_minder: attenuator readback {_att_readback():.3g}; "
+                        f"corrections resume. The pulse picker was left closed: "
+                        f"reopen it by hand when ready")
                 for n, m in motors.items():
+                    if halted["on"]:
+                        break
                     if not m["dmov"].get():
                         continue  # motor is moving (e.g. a user move); leave it alone
                     setpoint, readback = m["val"].get(), m["rbv"].get()
                     if abs(readback - setpoint) > tolerance_mm:
                         try:
-                            if _correct(n, m, setpoint, readback):
+                            if _correct(n, m, setpoint, readback) and not halted["on"]:
                                 n_fix += 1
                         except _BeamLeftClosed:
                             raise
