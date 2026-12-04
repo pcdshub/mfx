@@ -1,0 +1,863 @@
+{
+ "nodes": [
+  {
+   "class": "SourceNode",
+   "name": "eventid",
+   "state": {
+    "pos": [
+     100.0,
+     80.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "int",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "PythonEditor",
+   "name": "constants",
+   "state": {
+    "pos": [
+     360.0,
+     80.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "constants (paste ami_constants_<shift_id>.py here)",
+    "terminals": {
+     "In": {
+      "io": "in",
+      "removable": true,
+      "ttype": "int",
+      "optional": false,
+      "group": null
+     },
+     "Out": {
+      "io": "out",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     }
+    },
+    "widget": {
+     "text": "# AMI-II 'constants' node: PLACEHOLDER. Replace this whole text with the latest\n# results/shift_<shift_id>/ami/ami_constants_<shift_id>.py (between runs, never during a scan), then Apply.\n# Until then every item shows \"constant missing\" (03 Q21) and A2 says \"constants missing\".\nimport numpy as np\n\n\nclass EventProcessor():\n\n    def __init__(self):\n        self.out = {'c': {}, 'shift_of': {}}\n\n    def begin_run(self):\n        pass\n\n    def end_run(self):\n        pass\n\n    def begin_step(self, step):\n        pass\n\n    def end_step(self, step):\n        pass\n\n    def on_event(self, *args, **kwargs):\n        return self.out\n"
+    }
+   }
+  },
+  {
+   "class": "Pick1",
+   "name": "constants_pick",
+   "state": {
+    "pos": [
+     620.0,
+     80.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": ""
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "user_set_vernier",
+   "state": {
+    "pos": [
+     100.0,
+     190.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "dccm_E_setpoint",
+   "state": {
+    "pos": [
+     100.0,
+     300.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "dccm_E",
+   "state": {
+    "pos": [
+     100.0,
+     410.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "HxxDg1BmMon:raw:totalIntensityJoules",
+   "state": {
+    "pos": [
+     100.0,
+     520.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "MfxDg1BmMon:raw:totalIntensityJoules",
+   "state": {
+    "pos": [
+     100.0,
+     630.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "MfxDg2BmMon:raw:totalIntensityJoules",
+   "state": {
+    "pos": [
+     100.0,
+     740.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "SourceNode",
+   "name": "gasdet:raw:f11ENRC",
+   "state": {
+    "pos": [
+     100.0,
+     850.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     }
+    },
+    "source_kwargs": {}
+   }
+  },
+  {
+   "class": "RollingBuffer",
+   "name": "subscan_buffer",
+   "state": {
+    "pos": [
+     620.0,
+     190.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "terminals": {
+     "In": {
+      "io": "in",
+      "removable": false,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.1": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.2": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.3": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.4": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.5": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.6": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "In.7": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "Count": {
+      "io": "out",
+      "removable": false,
+      "ttype": "int",
+      "optional": false,
+      "group": null
+     },
+     "Out": {
+      "io": "out",
+      "removable": false,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     }
+    },
+    "ctrl": {
+     "N": 3600
+    }
+   }
+  },
+  {
+   "class": "PythonEditor",
+   "name": "subscan_est",
+   "state": {
+    "pos": [
+     880.0,
+     80.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "subscan estimator (C11)",
+    "terminals": {
+     "buf": {
+      "io": "in",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "k": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
+     "rec_hxx": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "rec_dg1": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "rec_dg2": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "center": {
+      "io": "out",
+      "removable": true,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     },
+     "seq": {
+      "io": "out",
+      "removable": true,
+      "ttype": "int",
+      "optional": false,
+      "group": null
+     },
+     "dccm": {
+      "io": "out",
+      "removable": true,
+      "ttype": "float",
+      "optional": false,
+      "group": null
+     },
+     "ok": {
+      "io": "out",
+      "removable": true,
+      "ttype": "int",
+      "optional": false,
+      "group": null
+     },
+     "diff": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "x": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "t": {
+      "io": "out",
+      "removable": true,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "summary": {
+      "io": "out",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     }
+    },
+    "widget": {
+     "text": "# subscan_est.py generated by ami2/seeded_xas/make_graphs.py (seeded_xas-ami-1.0) from nodes/subscan_est.py\n# seeded_xas AMI node `subscan_est` (graph `subscan`, global collector, once per heartbeat).\n# Inputs : buf = RollingBuffer of (eventid, request, dccm_sp, dccm_rbv, HxxDg1, MfxDg1, MfxDg2, gasdet) tuples,\n#          k   = the `constants` node output {'c': ..., 'shift_of': ...} (through Pick1).\n# Outputs: rec_hxx, rec_dg1, rec_dg2 (float64[18], 03 3.3), center (float), seq (int), dccm (float), ok (int),\n#          diff (float64[4]: last AMI - hutch centre, run rms, max |diff|, n), sub_x, sub_t (window display),\n#          summary (dict, ObjectViewer).\n# Labels come from epicsArch values (sample-and-hold); times from the DAQ eventid (sec<<32 | nsec), never\n# from wall clock. Pure functions below; EventProcessor at the end. Generated text: do not edit by hand,\n# edit ami2/seeded_xas/nodes/subscan_est.py and rerun make_graphs.py.\nimport math\nimport numpy as np\n\nPARAMS = {'n_min_req': 100, 'f_arch_hz': 1.0, 'settle_s': 0.5, 'l2_min_rung_s': 1.5, 'rung_tol_eV': 0.01, 'dwell_min_s': 2.5, 'gd_min_mJ': 0.02, 'dccm_in_frac': 0.05, 'settle_tol_eV': 0.05, 'gd_bypass_frac': 0.5, 'max_windows': 2000, 'max_diffs': 5000}\n\nNAN = float('nan')\nREC_LEN = 18\nMON_COL = {1: 4, 2: 5, 3: 6}          # mon code -> column in the buffer tuple (HXX:DG1, MFX:DG1, MFX:DG2)\nMON_NAME = {1: 'HxxDg1BmMon', 2: 'MfxDg1BmMon', 3: 'MfxDg2BmMon'}\n\n\ndef eid_seconds(eid):\n    \"\"\"DAQ eventid (sec << 32 | nsec) -> float seconds. Works on int arrays.\"\"\"\n    e = np.asarray(eid).astype(np.uint64)\n    return (e >> np.uint64(32)).astype(np.float64) + (e & np.uint64(0xffffffff)).astype(np.float64) * 1e-9\n\n\ndef to_ev(x):\n    \"\"\"DCCM setpoint/readback in keV (CmdkeV, OphydSetpoint) or eV -> eV.\"\"\"\n    x = np.asarray(x, dtype=float)\n    return np.where(np.abs(x) < 100.0, x * 1000.0, x)\n\n\ndef log_parabola(t_minus, t0, t_plus):\n    \"\"\"Same estimator and clamp as mfx.seeded_xas.subscan.log_parabola (D12): (delta in steps, ok).\"\"\"\n    try:\n        fv = [float(v) for v in (t_minus, t0, t_plus)]\n    except (TypeError, ValueError):\n        return 0.0, False\n    if not all(math.isfinite(v) and v > 0 for v in fv):\n        return 0.0, False\n    a, b, d = (math.log(v) for v in fv)\n    den = a - 2.0 * b + d\n    if not den < 0:\n        return 0.0, False\n    delta = 0.5 * (a - d) / den\n    if abs(delta) > 0.5 + 1e-12:\n        delta = max(-0.5, min(0.5, delta))\n    return float(delta), True\n\n\ndef gauss_fixed(x, y, fwhm):\n    \"\"\"Fixed-width Gaussian + constant, centre by a 0.02 eV grid search (reference only, D12).\"\"\"\n    x = np.asarray(x, float)\n    y = np.asarray(y, float)\n    if not (np.isfinite(fwhm) and fwhm > 0) or len(x) < 3 or not np.all(np.isfinite(y)):\n        return NAN\n    s = fwhm / 2.3548\n    best, bc = None, NAN\n    for c in np.arange(x[0] - 1.0, x[-1] + 1.0001, 0.02):\n        g = np.exp(-0.5 * ((x - c) / s) ** 2)\n        A = np.vstack([g, np.ones_like(g)]).T\n        coef, res, *_ = np.linalg.lstsq(A, y, rcond=None)\n        r = float(np.sum((A @ coef - y) ** 2))\n        if coef[0] > 0 and (best is None or r < best):\n            best, bc = r, float(c)\n    return bc\n\n\ndef segments(t, req, sp):\n    \"\"\"Contiguous label blocks: list of dict(i0, i1 (exclusive), req, sp, t0, t1 (last event), t_next).\"\"\"\n    n = len(t)\n    if n == 0:\n        return []\n    rq = np.round(np.nan_to_num(req, nan=-1e9), 3)\n    sq = np.round(np.nan_to_num(sp, nan=-1e9), 3)\n    change = np.nonzero((np.diff(rq) != 0) | (np.diff(sq) != 0))[0] + 1\n    starts = np.concatenate([[0], change])\n    ends = np.concatenate([change, [n]])\n    segs = []\n    for k, (a, b) in enumerate(zip(starts, ends)):\n        segs.append({'i0': int(a), 'i1': int(b), 'req': float(rq[a]), 'sp': float(sq[a]), 't0': float(t[a]),\n                     't1': float(t[b - 1]), 't_next': float(t[b]) if b < n else NAN, 'first': k == 0})\n    return segs\n\n\ndef seg_duration(s, t_now):\n    \"\"\"Labelled duration: next label change - start (ended), or newest event - start (current).\"\"\"\n    return (s['t_next'] if np.isfinite(s['t_next']) else t_now) - s['t0']\n\n\ndef ladders(segs, tol=0.01):\n    \"\"\"Maximal runs of consecutive segments (same DCCM setpoint) whose requests rise by 1.00 eV.\"\"\"\n    out, cur = [], []\n    for j, s in enumerate(segs):\n        if cur and s['sp'] == segs[cur[-1]]['sp'] and abs(s['req'] - segs[cur[-1]]['req'] - 1.0) <= tol:\n            cur.append(j)\n        else:\n            if len(cur) >= 2:\n                out.append(cur)\n            cur = [j]\n    if len(cur) >= 2:\n        out.append(cur)\n    return out\n\n\ndef windows(segs, t_now, level, p):\n    \"\"\"Candidate 5-rung windows: list of dict(rungs=[seg idx x5], complete, ladder_len, after=[seg idx]).\"\"\"\n    res = []\n    for lad in ladders(segs, p['rung_tol_eV']):\n        if len(lad) > 6:           # wide search (17 rungs, 02 6.3): not a subscan window\n            continue\n        ended = [j for j in lad if np.isfinite(segs[j]['t_next'])]\n        cur_is_last = not np.isfinite(segs[lad[-1]]['t_next'])\n        if level == 2:\n            # 03 3.3: ended rungs count only if held >= 1.5 s; complete when 4 such rungs + the current rung\n            long_ended = [j for j in ended if seg_duration(segs[j], t_now) >= p['l2_min_rung_s']]\n            if cur_is_last and len(long_ended) >= 4:\n                res.append({'rungs': long_ended[-4:] + [lad[-1]], 'complete': None, 'ladder_len': len(lad),\n                            'after': [], 'level2_live': True})\n                continue\n        if len(lad) < 5:\n            continue\n        rungs = lad[-5:]\n        after = list(range(lad[-1] + 1, len(segs)))\n        after = [j for j in after if segs[j]['sp'] == segs[lad[-1]]['sp']]\n        res.append({'rungs': rungs, 'complete': len(after) > 0 or (level == 2 and not cur_is_last),\n                    'ladder_len': len(lad), 'after': after, 'level2_live': False})\n    # a window whose first sub-step starts at the buffer start may be truncated: not usable\n    return [w for w in res if not segs[w['rungs'][0]]['first']]\n\n\ndef shot_mask(seg, t, gd, mon, hxx, rbv, sp_ev, hxx_med, p, last_rung, f_arch):\n    \"\"\"Accepted shots of one sub-step after the label guards and the shot chain (03 0.5).\"\"\"\n    i0, i1 = seg['i0'], seg['i1']\n    m = np.zeros(len(t), bool)\n    m[i0:i1] = True\n    m &= t >= seg['t0'] + p['settle_s']\n    if not last_rung and np.isfinite(seg['t_next']):\n        m &= t <= seg['t_next'] - 1.0 / f_arch\n    m &= np.isfinite(mon) & np.isfinite(gd)\n    if np.isfinite(hxx_med) and hxx_med > 0:\n        m &= hxx > p['dccm_in_frac'] * hxx_med          # DCCM-IN proxy (D64)\n    ok_rbv = np.isfinite(rbv)\n    m &= ~ok_rbv | (np.abs(rbv - sp_ev) < p['settle_tol_eV'])\n    g = m & (gd > p['gd_min_mJ'])\n    if m.sum() > 0 and g.sum() < (1.0 - p['gd_bypass_frac']) * m.sum():\n        return m, True                                  # GD cut auto-bypassed (> 50 % rejected)\n    return g, False\n\n\ndef empty_record(mon):\n    r = np.full(REC_LEN, NAN)\n    r[0] = 1.0\n    r[3] = float(mon)\n    r[10] = 0.0\n    return r\n\n\ndef compute(buf, c, p=PARAMS):\n    \"\"\"Return dict(records={mon: float64[18]}, key, wins_complete=[keys], window display, hp_centre).\"\"\"\n    out = {'records': {m: empty_record(m) for m in (1, 2, 3)}, 'key': None, 'complete_keys': [],\n           'x': np.zeros(0), 't': np.zeros(0), 'hp_centre': NAN, 'note': 'no window', 'n_buf': 0}\n    if buf is None or len(buf) < 10:\n        return out\n    a = np.asarray(buf, dtype=object)\n    eid = np.array([int(v) for v in a[:, 0]], dtype=np.uint64)\n    order = np.argsort(eid, kind='stable')\n    a = a[order]\n    t = eid_seconds(eid[order])\n    col = lambda i: np.array(a[:, i], dtype=float)\n    req, sp, rbv = col(1), to_ev(col(2)), to_ev(col(3))\n    mons = {1: col(4), 2: col(5), 3: col(6)}\n    gd = col(7)\n    out['n_buf'] = len(t)\n    level = int(c.get('subscan_mode', 0)) if np.isfinite(_f(c.get('subscan_mode', 0))) else 0\n    gdmin = _f(c.get('gd_min_mJ', p['gd_min_mJ']))\n    if np.isfinite(gdmin):\n        p = dict(p, gd_min_mJ=gdmin)\n    f_arch = p['f_arch_hz']\n    t_now = float(t[-1])\n    segs = segments(t, req, sp)\n    wins = windows(segs, t_now, level, p)\n    hxx_med = float(np.nanmedian(mons[1])) if np.any(np.isfinite(mons[1])) else NAN\n    fw = _f(c.get('d3_fixed_fwhm_eV', NAN))\n    usable = []\n    prev_sp, prev_idx = None, 0\n    for w in wins:                       # win_index: 1 = first window of the visit, 2 = retry window\n        sp0 = segs[w['rungs'][0]]['sp']\n        w['win_index'] = 1 if prev_sp != sp0 else min(2, prev_idx + 1)\n        prev_sp, prev_idx = sp0, w['win_index']\n    for w in wins:\n        live = w['level2_live']\n        r = [segs[j] for j in w['rungs']]\n        key = (round(r[0]['sp'], 3), round(r[0]['t0'], 2))\n        recs, n_list, tdisp = {}, [], {}\n        for mon in (1, 2, 3):\n            vals, ns = [], []\n            for k, s in enumerate(r):\n                last = (k == 4) and (live or not w['complete'])\n                msk, _ = shot_mask(s, t, gd, mons[mon], mons[1], rbv, s['sp'], hxx_med, p, last, f_arch)\n                n = int(msk.sum())\n                ns.append(n)\n                mg = float(np.mean(gd[msk])) if n else NAN\n                vals.append(float(np.mean(mons[mon][msk])) / mg if n and mg > 0 else NAN)\n            recs[mon] = _record(r, vals, ns, mon, w, t, p, fw)\n            n_list.append(ns)\n            tdisp[mon] = np.array(vals, float)\n        complete = bool(w['complete'])\n        if live:                                        # 03 3.3 level 2: current rung has n_min_req shots\n            complete = n_list[0][4] >= p['n_min_req']\n        usable.append((key, complete, recs, r, w, tdisp))\n    done = [u for u in usable if u[1]]\n    out['complete_keys'] = [u[0] for u in done]\n    if done:\n        key, _, recs, r, w, tdisp = done[-1]\n        out.update(records=recs, key=key, note='window %s complete' % (key,), t_disp=tdisp)\n        out['x'] = np.array([s['req'] - s['sp'] for s in r])\n        out['hp_centre'] = hutch_centre(segs, w, t_now, p)\n    elif usable:\n        out['note'] = 'window in progress'\n    return out\n\n\ndef hutch_centre(segs, w, t_now, p):\n    \"\"\"Hutch-python centre = request of the first post-window segment held >= dwell_min_s (the dwell).\"\"\"\n    for j in w['after']:\n        if seg_duration(segs[j], t_now) >= p['dwell_min_s']:\n            return segs[j]['req']\n    return NAN\n\n\ndef _f(v):\n    try:\n        return float(v)\n    except (TypeError, ValueError):\n        return NAN\n\n\ndef _record(r, vals, ns, mon, w, t, p, fw):\n    rec = empty_record(mon)\n    sp = r[0]['sp']\n    x = np.array([s['req'] - sp for s in r])\n    v = np.array(vals, float)\n    rec[1] = sp\n    rec[2] = 1.0                      # request source SET1 (coupled); SET3 under independent control (OPEN 2)\n    rec[4] = 5.0 * w.get('win_index', 1)\n    rec[5] = float(w.get('win_index', 1))\n    rec[6] = x[0]\n    rec[12] = float(min(ns))\n    rec[13] = float(ns[-1])\n    rec[16] = r[0]['t0']\n    rec[17] = float(t[min(r[-1]['i1'], len(t)) - 1])\n    good = np.isfinite(v)\n    if good.sum() < 3:\n        return rec\n    k = int(np.argmax(np.where(good, v, -np.inf)))\n    rec[8] = x[k]\n    at_end = k in (0, 4)\n    rec[11] = 1.0 if at_end else 0.0\n    if not at_end:\n        delta, okp = log_parabola(v[k - 1], v[k], v[k + 1])\n        if okp:\n            a, b, d = math.log(v[k - 1]), math.log(v[k]), math.log(v[k + 1])\n            den = a - 2 * b + d\n            rec[7] = x[k] + delta * 1.0\n            rec[14] = 2.3548 / math.sqrt(-den)\n            rec[15] = math.exp(b - (a - d) ** 2 / (8.0 * den))\n        else:\n            rec[7] = x[k]\n        rec[10] = 1.0 if (okp and min(ns) >= p['n_min_req']) else 0.0\n    else:\n        rec[7] = x[k]\n    rec[9] = gauss_fixed(x, v, fw)\n    return rec\n\n\nclass EventProcessor():\n\n    def __init__(self):\n        self.seen = {}            # window key -> seq number (bounded)\n        self.seq = 0\n        self.diffs = {}           # window key -> AMI - hutch centre (eV)\n        self.last = None\n\n    def begin_run(self):\n        pass\n\n    def end_run(self):\n        pass\n\n    def begin_step(self, step):\n        pass\n\n    def end_step(self, step):\n        pass\n\n    def on_event(self, buf, k, *args, **kwargs):\n        c = k.get('c', {}) if isinstance(k, dict) else {}\n        try:\n            r = compute(buf, c)\n        except Exception as e:     # never break the export: keep the last published values\n            r = None\n            err = '%s: %s' % (type(e).__name__, e)\n        if r is None:\n            if self.last is None:\n                recs = {m: empty_record(m) for m in (1, 2, 3)}\n                self.last = (recs, NAN, NAN, 0, np.zeros(0), np.zeros(0))\n            recs, center, dccm, ok, x, tt = self.last\n            return (recs[1], recs[2], recs[3], center, int(self.seq), dccm, int(ok), self._diff(), x, tt,\n                    {'error': err, 'seq': int(self.seq)})\n        for key in r['complete_keys']:\n            if key not in self.seen:\n                self.seq += 1\n                self.seen[key] = self.seq\n        if len(self.seen) > PARAMS['max_windows']:\n            for key in sorted(self.seen, key=self.seen.get)[:len(self.seen) - PARAMS['max_windows']]:\n                del self.seen[key]\n        mon = int(_f(c.get('tput_mon_code', 1))) if np.isfinite(_f(c.get('tput_mon_code', 1))) else 1\n        mon = mon if mon in (1, 2, 3) else 1\n        est = int(_f(c.get('estimator_code', 0))) if np.isfinite(_f(c.get('estimator_code', 0))) else 0\n        recs = r['records']\n        rec = recs[mon]\n        det = rec[8] if est == 1 else rec[7]\n        center = float(rec[1] + det) if np.isfinite(rec[1]) and np.isfinite(det) else NAN\n        dccm = float(rec[1])\n        ok = int(rec[10] == 1.0)\n        if r['key'] is not None and np.isfinite(r['hp_centre']) and np.isfinite(center):\n            self.diffs[r['key']] = center - r['hp_centre']\n            if len(self.diffs) > PARAMS['max_diffs']:\n                self.diffs.pop(next(iter(self.diffs)))\n        x = r['x']\n        tt = self._window_t(r, mon)\n        self.last = (recs, center, dccm, ok, x, tt)\n        summ = {'seq': int(self.seq), 'center_eV': center, 'dccm_sp_eV': dccm, 'ok': ok,\n                'monitor': MON_NAME[mon], 'estimator': 'argmax' if est == 1 else 'logparabola',\n                'level': c.get('subscan_mode', 'constants missing'), 'note': r['note'],\n                'n_min': rec[12], 'n_last': rec[13], 'at_end': rec[11], 'fwhm_eV': rec[14],\n                'gauss_ref_det_eV': rec[9], 'hutch_centre_eV': r['hp_centre'], 'diff': self._diff().tolist(),\n                'events_in_buffer': r['n_buf']}\n        return (recs[1], recs[2], recs[3], center, int(self.seq), dccm, ok, self._diff(), x, tt, summ)\n\n    def _window_t(self, r, mon):\n        return np.asarray(r.get('t_disp', {}).get(mon, np.full(len(r['x']), np.nan)), float)\n\n    def _diff(self):\n        d = np.array(list(self.diffs.values()), float)\n        if len(d) == 0:\n            return np.array([NAN, NAN, NAN, 0.0])\n        return np.array([d[-1], float(np.sqrt(np.mean(d ** 2))), float(np.max(np.abs(d))), float(len(d))])\n"
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_center",
+   "state": {
+    "pos": [
+     1140.0,
+     80.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_center",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_seq",
+   "state": {
+    "pos": [
+     1140.0,
+     190.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_seq",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_dccm",
+   "state": {
+    "pos": [
+     1140.0,
+     300.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_dccm",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_ok",
+   "state": {
+    "pos": [
+     1140.0,
+     410.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_ok",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_rec_hxx",
+   "state": {
+    "pos": [
+     1140.0,
+     520.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_rec_hxx",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_rec_dg1",
+   "state": {
+    "pos": [
+     1140.0,
+     630.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_rec_dg1",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_rec_dg2",
+   "state": {
+    "pos": [
+     1140.0,
+     740.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_rec_dg2",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "PvExport",
+   "name": "pv_subscan_diff",
+   "state": {
+    "pos": [
+     1140.0,
+     850.0
+    ],
+    "enabled": true,
+    "viewed": false,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "",
+    "ctrl": {
+     "alias": "subscan_diff",
+     "events": 2
+    }
+   }
+  },
+  {
+   "class": "LinePlot",
+   "name": "C11 window",
+   "state": {
+    "pos": [
+     1140.0,
+     960.0
+    ],
+    "enabled": true,
+    "viewed": true,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "C11 sub-step T (tput_mon / gasdet) vs detuning (request - DCCM setpoint, eV)",
+    "terminals": {
+     "X": {
+      "io": "in",
+      "removable": false,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     },
+     "Y": {
+      "io": "in",
+      "removable": false,
+      "ttype": "amitypes.array.Array1d",
+      "optional": false,
+      "group": null
+     }
+    }
+   }
+  },
+  {
+   "class": "ObjectViewer",
+   "name": "C11 summary",
+   "state": {
+    "pos": [
+     1140.0,
+     1070.0
+    ],
+    "enabled": true,
+    "viewed": true,
+    "latched": false,
+    "reset_on_run": true,
+    "label": "C11 subscan record, AMI - hutch centre",
+    "terminals": {
+     "In": {
+      "io": "in",
+      "removable": false,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     }
+    }
+   }
+  }
+ ],
+ "connects": [
+  [
+   "eventid",
+   "Out",
+   "constants",
+   "In"
+  ],
+  [
+   "constants",
+   "Out",
+   "constants_pick",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "subscan_buffer",
+   "In"
+  ],
+  [
+   "user_set_vernier",
+   "Out",
+   "subscan_buffer",
+   "In.1"
+  ],
+  [
+   "dccm_E_setpoint",
+   "Out",
+   "subscan_buffer",
+   "In.2"
+  ],
+  [
+   "dccm_E",
+   "Out",
+   "subscan_buffer",
+   "In.3"
+  ],
+  [
+   "HxxDg1BmMon:raw:totalIntensityJoules",
+   "Out",
+   "subscan_buffer",
+   "In.4"
+  ],
+  [
+   "MfxDg1BmMon:raw:totalIntensityJoules",
+   "Out",
+   "subscan_buffer",
+   "In.5"
+  ],
+  [
+   "MfxDg2BmMon:raw:totalIntensityJoules",
+   "Out",
+   "subscan_buffer",
+   "In.6"
+  ],
+  [
+   "gasdet:raw:f11ENRC",
+   "Out",
+   "subscan_buffer",
+   "In.7"
+  ],
+  [
+   "subscan_buffer",
+   "Out",
+   "subscan_est",
+   "buf"
+  ],
+  [
+   "constants_pick",
+   "Out",
+   "subscan_est",
+   "k"
+  ],
+  [
+   "subscan_est",
+   "center",
+   "pv_subscan_center",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_center",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "seq",
+   "pv_subscan_seq",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_seq",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "dccm",
+   "pv_subscan_dccm",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_dccm",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "ok",
+   "pv_subscan_ok",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_ok",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "rec_hxx",
+   "pv_subscan_rec_hxx",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_rec_hxx",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "rec_dg1",
+   "pv_subscan_rec_dg1",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_rec_dg1",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "rec_dg2",
+   "pv_subscan_rec_dg2",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_rec_dg2",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "diff",
+   "pv_subscan_diff",
+   "In"
+  ],
+  [
+   "eventid",
+   "Out",
+   "pv_subscan_diff",
+   "eventid"
+  ],
+  [
+   "subscan_est",
+   "x",
+   "C11 window",
+   "X"
+  ],
+  [
+   "subscan_est",
+   "t",
+   "C11 window",
+   "Y"
+  ],
+  [
+   "subscan_est",
+   "summary",
+   "C11 summary",
+   "In"
+  ]
+ ],
+ "viewbox": {
+  "comments": []
+ },
+ "source_configuration": {
+  "type": "hdf5",
+  "interval": 0.01,
+  "init_time": 0.5,
+  "hb_period": 10,
+  "files": [],
+  "repeat": true
+ },
+ "library": {
+  "paths": []
+ }
+}
