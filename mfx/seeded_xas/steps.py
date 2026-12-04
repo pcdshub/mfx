@@ -910,11 +910,23 @@ def _align(s: Session, lenses, method, write_in_set, dccm_in):
     cam = gigE_camera_accessor(s.profile.yag_cams['DG2'])
     t0 = time.time()
     kw = dict(method=method, write_in_set=write_in_set)
-    try:
-        tal.align_lenses(d.tfs, _tfs_lens_objs(s, lenses), cam, dccm_in=dccm_in, **kw)
-    except TypeError:
-        tal.align_lenses(d.tfs, _tfs_lens_objs(s, lenses), cam, **kw)
+    # M7: decide from the signature, never from a TypeError raised inside the alignment
+    params = _sig_params(tal.align_lenses)
+    if 'dccm_in' in params:
+        kw['dccm_in'] = dccm_in
+    elif dccm_in:
+        raise StepError("tfs.align.align_lenses has no dccm_in argument (old tfs on the path?): "
+                        "restart mfx3 on the 1020947-seeded-xas branch (review B0)")
+    tal.align_lenses(d.tfs, _tfs_lens_objs(s, lenses), cam, **kw)
     return _newest_zip(t0)
+
+
+def _sig_params(fn) -> set:
+    import inspect
+    try:
+        return set(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return set()
 
 
 def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False,

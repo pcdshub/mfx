@@ -311,3 +311,40 @@ def test_m5_pp_open_only_when_not_open_and_bounded(tmp_path):
     t0 = time.time()
     assert dev2.pp_open(timeout=0.3) is False
     assert time.time() - t0 < 2 and dev2.alerts and 'PULSE PICKER' in dev2.alerts[-1]
+
+
+# ---------------------------------------------------------------- M7
+
+def _fake_live_s(tmp_path):
+    from types import SimpleNamespace as NS
+    tfs = NS(**{f'tfs_{n:02d}': NS(n=n) for n in range(2, 11)})
+    dev = NS(world=None, tfs=tfs)
+    return NS(dev=dev, profile=P, shift_dir=tmp_path)
+
+
+def test_m7_typeerror_inside_alignment_not_rerun(tmp_path, monkeypatch):
+    import tfs.align as tal
+    import tfs.transfocator_scan as tsc
+    monkeypatch.setattr(tsc, 'gigE_camera_accessor', lambda pv: None)
+    calls = []
+
+    def align_lenses(tfs, lenses, camera, method='ring', write_in_set=None, dccm_in=None):
+        calls.append(dccm_in)
+        raise TypeError("None readback inside the alignment")
+    monkeypatch.setattr(tal, 'align_lenses', align_lenses)
+    with pytest.raises(TypeError):
+        steps._align(_fake_live_s(tmp_path), (4, 5, 6), 'ring', None, True)
+    assert calls == [True]                       # once, with dccm_in; no second alignment
+
+
+def test_m7_old_align_lenses_refused_with_dccm_in(tmp_path, monkeypatch):
+    import tfs.align as tal
+    import tfs.transfocator_scan as tsc
+    monkeypatch.setattr(tsc, 'gigE_camera_accessor', lambda pv: None)
+    calls = []
+    monkeypatch.setattr(tal, 'align_lenses', lambda tfs, lenses, camera, method='ring', write_in_set=None:
+                        calls.append(1))
+    with pytest.raises(steps.StepError, match='dccm_in'):
+        steps._align(_fake_live_s(tmp_path), (4,), 'ring', None, True)
+    steps._align(_fake_live_s(tmp_path), (4,), 'ring', None, False)     # pink: old signature OK
+    assert calls == [1]
