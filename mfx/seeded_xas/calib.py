@@ -267,6 +267,8 @@ ENVELOPE_KEYS = ('id', 'name', 'value', 'sigma', 'sigma_reason', 'n', 'unit', 's
                  'inputs_sha256', 'supersedes')
 
 # Invalidation table (02 8.4)
+ACCEPTANCE_NAMES = ('acceptance', 'acceptance_sase')
+
 STALE_ON_RETUNE = ('d1_seeded', 'subscan_map', 'repeatability', 'acceptance')
 STALE_ON_SEED_SWITCH = ('subscan_map', 'repeatability', 'acceptance')
 STALE_ON_DCCM_REINSERT = ('trajectory_s1_seeded',)
@@ -991,11 +993,18 @@ class CalibrationRecord:
     def ledger(self, name: str) -> List[dict]:
         return self.data.get('ledger', {}).get(name, [])
 
-    def accepted(self, name: str, allow_stale: bool = False) -> Optional[dict]:
+    def accepted(self, name: str, allow_stale: bool = False, when: Optional[str] = None) -> Optional[dict]:
         """The accepted entry of ``name`` of this shift (not stale unless
-        ``allow_stale``), else None. An accepted entry with another shift_id
-        raises StaleCalibration (D5; cannot happen with files written here)."""
+        ``allow_stale``), else None. For the acceptance names, ``when``
+        defaults to 'start': the end-of-shift scan never acts on a guard
+        (02 5.8); pass ``when='end'`` or ``when='any'`` to read it. An
+        accepted entry with another shift_id raises StaleCalibration (D5;
+        cannot happen with files written here)."""
+        if name in ACCEPTANCE_NAMES and when is None:
+            when = 'start'
         for ent in reversed(self.ledger(name)):
+            if when not in (None, 'any') and (ent.get('when') or 'start') != when:
+                continue
             st = ent.get('status')
             if st == 'accepted' or (allow_stale and st == 'stale'):
                 if ent.get('shift_id') != self.shift_id:
@@ -1074,7 +1083,8 @@ class CalibrationRecord:
                 ent['force_reason'] = reason or '(no reason given)'
                 ent['bounds_failed'] = bad
             led = self.data['ledger'].setdefault(name, [])
-            prev = [e for e in led if e.get('status') == 'accepted']
+            prev = [e for e in led if e.get('status') == 'accepted' and
+                    (name not in ACCEPTANCE_NAMES or (e.get('when') or 'start') == (ent.get('when') or 'start'))]
             for p in prev:
                 p['status'] = 'superseded'
             if prev:
@@ -1142,11 +1152,12 @@ class CalibrationRecord:
         with self.lock:
             now = self._now()
             for n in names:
-                ent = self.accepted(n)
-                if ent is not None:
+                ents = [e for e in self.ledger(n) if e.get('status') == 'accepted']
+                for ent in ents:
                     ent['status'] = 'stale'
                     ent['stale_reason'] = reason
                     ent['stale_utc'] = now
+                if ents:
                     self.data['validity'].setdefault('invalidated', []).append(
                         {'constant': n, 't_utc': now, 'reason': reason})
                     done.append(n)

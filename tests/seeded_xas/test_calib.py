@@ -464,3 +464,20 @@ def test_cal_show_lists_constants_with_shift(tmp_path):
     assert 'acceptance' in txt and 'missing' in txt
     amitxt = rec.show(ami=True, settings=fx.sample_settings(), printer=out.append)
     assert amitxt.splitlines()[1].split()[0] == 'shift_id'
+
+
+def test_end_acceptance_never_acts_on_guard(tmp_path):
+    rec = fx.build_sample_record(tmp_path / 's')
+    st = fx.sample_settings(sample='ferricyanide')
+    rec.propose('acceptance', 'pass', '-', sigma_reason='verdict', runs=[{'run': 40}], when='start',
+                verdict='pass', checks={})
+    a = rec.accept('acceptance')
+    rec.propose('acceptance', 'fail', '-', sigma_reason='verdict', runs=[{'run': 90}], when='end',
+                verdict='fail', checks={'x': {'verdict': 'fail'}})
+    e = rec.accept('acceptance', force=True, reason='record only')
+    assert a['status'] == 'accepted' and e['supersedes'] is None
+    assert rec.accepted('acceptance')['id'] == a['id']
+    assert rec.accepted('acceptance', when='end')['id'] == e['id']
+    assert calib.guard_xanes(rec, st, 'IN', True).check() == []
+    rec.on_retune('retune')
+    assert rec.accepted('acceptance') is None and rec.accepted('acceptance', when='end') is None

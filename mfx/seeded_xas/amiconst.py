@@ -160,6 +160,8 @@ class _Src:
 
     def entry(self, name) -> Optional[dict]:
         lst = (self.d.get('ledger') or {}).get(name) or []
+        if name in _calib.ACCEPTANCE_NAMES:          # the start-of-shift scan is the one of record
+            lst = [e for e in lst if (e.get('when') or 'start') == 'start']
         for e in reversed(lst):
             st = e.get('status')
             if st == 'accepted':
