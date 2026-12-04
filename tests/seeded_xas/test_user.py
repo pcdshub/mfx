@@ -137,3 +137,28 @@ def test_ctrl_c_mid_scan_ends_run(ns, tmp_path, capsys):
         assert r is not None
     finally:
         u.watch and u.watch.stop()
+
+
+def test_test_id_loud_line_before_shift(ns, tmp_path, capsys, monkeypatch):
+    """Review MINOR 1: TEST id between 12:00 and 18:00 on 12-04: loud line, no auto switch."""
+    from mfx.seeded_xas import calib
+    w = ns['test_id_warning']
+    t = calib.to_local('2026-12-04 14:00').timestamp()
+    line = w('TEST20261204', t)
+    assert line and "x.set_shift('20261204N')" in line
+    assert w('TEST20261204', calib.to_local('2026-12-04 11:59').timestamp()) is None
+    assert w('TEST20261204', calib.to_local('2026-12-04 18:00').timestamp()) is None
+    assert w('20261204N', t) is None
+    monkeypatch.setattr(ns['time'], 'time', lambda: t)
+    u = ns['User'](live=False, results_root=tmp_path)
+    try:
+        assert u.shift_id.startswith('TEST')
+        out = capsys.readouterr().out
+        assert "x.set_shift('20261204N')" in out and '!!!' in out
+        u.status()
+        out = capsys.readouterr().out
+        assert out.index('!!! TEST shift id') < out.index('seeded XAS status')
+        assert u.shift_id.startswith('TEST')            # not switched
+    finally:
+        if u.watch:
+            u.watch.stop()

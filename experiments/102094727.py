@@ -50,6 +50,25 @@ SHIFTS = {
     '20261211D': ('2026-12-11 06:00', '2026-12-11 18:00'),   # ASSUMED
 }
 SEEDING_DEADLINE_H = 6.0                  # D31
+TEST_ID_WARN_H = 6.0                      # loud TEST-id line from shift start - 6 h (review MINOR 1)
+
+
+def test_id_warning(shift_id, now=None):
+    """Loud line when a TEST id is active within TEST_ID_WARN_H hours before a SHIFTS start
+    (e.g. 2026-12-04 12:00-18:00 for 20261204N): every first_use and protected write is refused
+    under a TEST id. Never switches the id itself. None otherwise."""
+    import datetime as _dt
+    if not calib.is_test_id(shift_id):
+        return None
+    t = calib.to_local(time.time() if now is None else now)
+    for sid in sorted(SHIFTS):
+        a, _ = calib.shift_window(sid, SHIFTS)
+        if a - _dt.timedelta(hours=TEST_ID_WARN_H) <= t < a:
+            bar = '!' * 78
+            return (f"\033[1;31m{bar}\n!!! TEST shift id {shift_id} is active, shift {sid} starts "
+                    f"{a:%m-%d %H:%M}: every first_use and protected write is REFUSED.\n!!! Run "
+                    f"x.set_shift('{sid}') now (not switched automatically).\n{bar}\033[0m")
+    return None
 FULL_SUBSCAN_ONLY_SHIFTS = ('20261204N',)  # D15 (N5)
 REPO = Path(__file__).resolve().parent.parent if '__file__' in globals() else Path.cwd()
 
@@ -205,6 +224,9 @@ class User:
             hint = calib.upcoming_shift_hint(time.time(), SHIFTS)
             if hint:
                 print(f"TEST shift id: run {hint}")
+            loud = test_id_warning(self.shift_id)
+            if loud:
+                print(loud)
 
     # ---- plumbing -----------------------------------------------------------
     def _open_record(self):
@@ -317,6 +339,9 @@ class User:
             except Exception as e:
                 print(f"  {label:28s} ? ({type(e).__name__})")
         now = time.time()
+        loud = test_id_warning(self.shift_id, now)
+        if loud:
+            print(loud)
         print(f"mfx102094727 seeded XAS status  {time.strftime('%Y-%m-%d %H:%M:%S')}")
         show('experiment / branch / commit', lambda: f"{EXP} / {self.code.get('branch')} / {self.code.get('commit')}")
 
