@@ -455,7 +455,8 @@ def show_keys(record, settings, ref_fragment: Optional[dict] = None) -> str:
     shift_of, for typing Constant nodes by hand (03 0.10 fallback)."""
     if ref_fragment is None and hasattr(record, 'fragments_dir'):
         try:
-            ref_fragment = find_ref_fragment(record.fragments_dir, record.shift_id)
+            ref_fragment = find_ref_fragment(record.fragment_dirs() if hasattr(record, 'fragment_dirs')
+                                             else record.fragments_dir, record.shift_id)
         except Exception:
             ref_fragment = None
     c, so = compute(record, settings, ref_fragment)
@@ -559,7 +560,8 @@ def write(record, settings, folder, trigger: str, ref_fragment: Optional[dict] =
     sid = _data(record).get('shift_id', '')
     ami_dir, shift_dir = _dirs(folder, sid)
     if ref_fragment == 'auto':
-        ref_fragment = find_ref_fragment(shift_dir / 'calib' / 'fragments', sid)
+        dirs = record.fragment_dirs() if hasattr(record, 'fragment_dirs') else shift_dir / 'calib' / 'fragments'
+        ref_fragment = find_ref_fragment(dirs, sid)
     t = time.time() if t is None else t
     t_iso = _calib.utc_iso(t)
     text = render(record, settings, ref_fragment, trigger=trigger, t_utc=t_iso, bld_names=bld_names)
@@ -746,7 +748,10 @@ class RefJumpWatch:
 
     @classmethod
     def for_record(cls, writer: AmiConstWriter, **kw) -> 'RefJumpWatch':
-        return cls(writer, lambda: writer.record_fn().fragments_dir, lambda: writer.record_fn().shift_id, **kw)
+        def dirs():
+            rec = writer.record_fn()
+            return rec.fragment_dirs() if hasattr(rec, 'fragment_dirs') else rec.fragments_dir
+        return cls(writer, dirs, lambda: writer.record_fn().shift_id, **kw)
 
     def poll_once(self) -> Optional[str]:
         """One poll; returns the scan_id it triggered a write for, or None."""

@@ -27,12 +27,13 @@ def test_pv_table_3_10():
     assert P.dccm_energy2_rbv == 'SP1L0:DCCM:CTC:CRYS:02:EstEnergy_RBV'
     assert P.dccm_cmd == 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV'
     assert P.dccm_move_timeout_s == 30.0 and P.dccm_insert_timeout_s == 60.0
-    assert P.throughput_monitors == {'HXX': 'HXX:DG1:BMMON:SUM', 'DG1': 'MFX:DG1:BMMON:SUM',
-                                     'DG2': 'MFX:DG2:BMMON:SUM'}
+    # Step 0 section 3: DG1/DG2 on the WAVE8v3 IOC (LIKELY, PI question on D24)
+    assert P.throughput_monitors == {'HXX': 'HXX:DG1:BMMON:SUM', 'DG1': 'MFX:DG1:W8:01:SUM',
+                                     'DG2': 'MFX:DG2:W8:01:SUM'}
     assert P.throughput_default == 'HXX' and P.i0_default == 'DG2'
     assert P.gas_detector_pv == 'GDET:FEE1:241:ENRC' and P.gd_min_mJ == 0.02
-    assert P.never_use == 'MFX:DG1:W8:01'
-    assert 'MFX:DG1:W8:01' not in P.throughput_monitors.values()
+    assert P.never_use == 'MFX:DG1:BMMON:SUM'
+    assert P.never_use not in P.throughput_monitors.values()
     assert P.xrt_filter_pv == 'XRT:HXS:FILTER' and P.xrt_foil_location == 'branch'
     assert P.xrt_park_eV == 7122.5 and P.xrt_window_eV == (7085.0, 7160.0)
     assert P.tfs_lenses_xanes == (4, 5, 6)
@@ -42,14 +43,26 @@ def test_pv_table_3_10():
 
 
 def test_to_confirm_fields_are_none():
-    assert P.yag_cams['IP'] is None and P.yag_cam_names['IP'] == 'Inline_Alvium'
     assert P.yag_um_per_px == {'DG1': None, 'DG2': None, 'IP': None}
     assert P.xrt_fe_foil_position is None and P.xrt_foil_out_position is None
-    assert P.att_at2l0_trans_pv is None and P.att_mfx_trans_pv is None
     assert P.ami_subscan_center_pv is None and P.ami_subscan_seq_pv is None
     assert P.ami_constants_mirror is None
-    assert P.rowland_motors == {} and P.seer_kapton_flag_pv is None
     assert P.dccm_to_ip_m is None and P.vernier_rbv_pv is None
+
+
+def test_step0_facts_filled():
+    assert P.yag_cams['IP'] == 'MFX:ALV:09' and P.yag_cam_names['IP'] == 'Inline_Alvium'
+    assert P.att_at2l0_trans_pv == 'AT2L0:CALC:SYS:ActualTransmission_RBV'
+    assert P.att_mfx_trans_pv == 'MFX:ATT:COM:R_CUR'
+    assert P.rowland_motors == {'x': 'MFX:SPEC:C6:X', 'rot': 'MFX:SPEC:C6:ROT', 'tilt': 'MFX:SPEC:C6:TILT'}
+    assert P.seer_kapton_flag_pv == 'MFX:USR:ao1:4'
+    assert P.jungfrau_alias == 'jungfrau' and P.seer_detector['daq_alias'] == 'epix100_1'
+    assert P.xrt_exposure_pvs['gain'] == 'XRT:ZYLA:CAM:01:Gain_RBV'
+    roots = [str(r) for r in P.results_roots()]
+    assert roots[0] == '/sdf/data/lcls/ds/mfx/mfx102094727/results'
+    assert roots[1] == '/sdf/home/m/mfxopr/seeded_xas/mfx102094727/results'
+    assert [str(d) for d in P.fragment_dirs('20261204N')] == [
+        '/sdf/data/lcls/ds/mfx/mfx102094727/results/shift_20261204N/calib/fragments']
 
 
 def test_no_em3l0_fields():
@@ -69,11 +82,13 @@ def test_frozen_and_flat_access():
 
 
 def test_validate_steps():
-    assert P.validate('s9') == ['yag_cams[IP]']
+    assert P.validate('s9') == []          # MFX:ALV:09 (Step 0)
+    assert P.with_changes(yag_cams={'DG1': 'a', 'DG2': 'b', 'IP': None}).validate('s9') == ['yag_cams[IP]']
     assert pr.validate(P, 's4') == ['xrt_fe_foil_position']
     assert set(P.validate('subscan_level2')) == {'ami_subscan_center_pv', 'ami_subscan_seq_pv',
                                                  'ami_subscan_dccm_pv', 'ami_subscan_ok_pv'}
-    assert P.validate('rowland') == ['rowland_motors']
+    assert P.validate('rowland') == []
+    assert P.with_changes(rowland_motors={}).validate('rowland') == ['rowland_motors']
     assert P.validate('unknown_step') == []
     p2 = P.with_changes(yag_cams={'DG1': 'a', 'DG2': 'b', 'IP': 'MFX:GIGE:X'})
     assert p2.validate('s9') == []

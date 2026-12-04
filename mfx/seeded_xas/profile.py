@@ -36,6 +36,19 @@ class Identity:
     hutch: str = 'MFX'                                    # DECIDED
     experiment: str = 'mfx102094727'                      # DECIDED (D73)
     results_root: str = '/sdf/data/lcls/ds/mfx/{experiment}/results'
+    # Step 0 fact 7 (CONFIRMED): mfxopr cannot write the experiment results dir
+    # (its groups lack ps-mfx / the experiment group). The session takes the
+    # first writable candidate (x.status() prints which): the experiment dir
+    # (in case DM adds mfxopr), then mfxopr's S3DF home (world-readable),
+    # then ~ of whoever runs the session.
+    results_root_candidates: Tuple[str, ...] = (
+        '/sdf/data/lcls/ds/mfx/{experiment}/results',
+        '/sdf/home/m/mfxopr/seeded_xas/{experiment}/results',
+        '~/seeded_xas/{experiment}/results')
+    # ARP fragments: the offline job writes run<NNNN>_<name>.json (world-readable)
+    # under <root>/shift_<id>/calib/fragments/; the record reads its own folder
+    # and each of these roots.
+    fragments_roots: Tuple[str, ...] = ('/sdf/data/lcls/ds/mfx/{experiment}/results',)
     home_fallback: str = '~/shift_{shift_id}'             # ASSUMED; flagged red in x.status()
     daq_type: str = 'lcls2'
     daq_station: int = 0
@@ -43,7 +56,8 @@ class Identity:
     rep_rate_hz: float = 120.0                            # ASSUMED (confirm with ACR)
     # Lead override 4: fixed-name mirror of the AMI constants JSON, readable
     # from mfx-control and the AMI worker nodes. None until such a path is
-    # confirmed (candidate /cds/home/opr/mfxopr/seeded_xas/ami_constants_current.json).
+    # confirmed (candidate /sdf/home/m/mfxopr/seeded_xas/ami_constants_current.json,
+    # Step 0 section 10: AMI nodes read /sdf/home/m/mfxopr; mfxopr must mkdir it).
     ami_constants_mirror: Optional[str] = None
 
 
@@ -84,24 +98,25 @@ class DCCMProfile:
     dccm_prefix: str = 'SP1L0:DCCM'
     dccm_class: str = 'mfx.dccm.DCCM'                     # never pcdsdevices.dccm.DCCM (D47)
     dccm_hutch: str = 'MFX'
-    dccm_state_rbv: str = 'SP1L0:DCCM:MMS:STATE:GET_RBV'  # IN/OUT strings to confirm (Tier 1)
+    # CONFIRMED (archiver): mbbi enum 0 UNKNOWN, 1 OUT, 2 IN
+    dccm_state_rbv: str = 'SP1L0:DCCM:MMS:STATE:GET_RBV'
     dccm_state_cmd: str = 'SP1L0:DCCM:MMS:STATE'          # written only through dccm.insert()/remove()
     dccm_state_in: str = 'IN'
     dccm_state_out: str = 'OUT'
     dccm_energy_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:EstEnergy_RBV'    # keV
     dccm_energy2_rbv: str = 'SP1L0:DCCM:CTC:CRYS:02:EstEnergy_RBV'   # keV
     dccm_cmd: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV'       # written only through dccm.energy.move
-    dccm_cmd_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV_RBV'  # name to confirm (cainfo)
+    dccm_cmd_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdkeV_RBV'  # CONFIRMED (archiver)
     dccm_done: str = 'SP1L0:DCCM:CTC:CRYS:01:Done_RBV'
     dccm_plc_state: str = 'SP1L0:DCCM:CTC:CRYS:01:State_RBV'
     dccm_error: str = 'SP1L0:DCCM:CTC:CRYS:01:Error_RBV'
     dccm_cmd_move: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdMoveEnergy'   # PLC handshake, through dccm.energy only
     dccm_cmd_reset: str = 'SP1L0:DCCM:CTC:CRYS:01:CmdReset'       # PLC handshake, through dccm.energy only
-    dccm_coupled_rbv: str = 'SP1L0:DCCM:CTC:Coupled_RBV'  # to confirm
+    dccm_coupled_rbv: str = 'SP1L0:DCCM:CTC:Coupled_RBV'  # CONFIRMED (archiver)
     dccm_angle_offset_pvs: Tuple[str, str] = ('SP1L0:DCCM:CTC:CRYS:01:AngleOffset',
                                               'SP1L0:DCCM:CTC:CRYS:02:AngleOffset')  # read only (D18)
     dccm_th_pvs: Tuple[str, str] = ('SP1L0:DCCM:MMS:TH1', 'SP1L0:DCCM:MMS:TH2')     # .OFF/.RBV read only
-    dccm_energy_delta_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:EstEnergyDelta_RBV'        # to confirm
+    dccm_energy_delta_rbv: str = 'SP1L0:DCCM:CTC:CRYS:01:EstEnergyDelta_RBV'        # CONFIRMED (keV)
     dccm_crystal: str = 'Si(111)'
     dccm_insert_timeout_s: float = 60.0                   # ASSUMED; also removal timeout
     dccm_move_timeout_s: float = 30.0                     # ASSUMED (N2), passed as timeout=
@@ -119,8 +134,11 @@ class DCCMProfile:
 class Monitors:
     throughput_monitors: Dict[str, str] = field(default_factory=lambda: {
         'HXX': 'HXX:DG1:BMMON:SUM',
-        'DG1': 'MFX:DG1:BMMON:SUM',      # DG1 PV ASSUMED (D24)
-        'DG2': 'MFX:DG2:BMMON:SUM'})
+        # LIKELY, confirm in Tier 1 (PI question, touches D24): the MFX:DG?:BMMON
+        # PVs are dead since ~11-04; the timed DG1/DG2 wave8s (WAVE8v3, BLD
+        # MfxDg1BmMon / MfxDg2BmMon) are MFX:DG?:W8:01 (Step 0 section 3)
+        'DG1': 'MFX:DG1:W8:01:SUM',
+        'DG2': 'MFX:DG2:W8:01:SUM'})
     throughput_default: str = 'HXX'                       # DECIDED (D23)
     throughput_fallback: str = 'DG1'                      # ASSUMED (level 1)
     gas_detector_pv: str = 'GDET:FEE1:241:ENRC'
@@ -132,11 +150,13 @@ class Monitors:
     # to confirm with cainfo (Tier 1)
     wave8_xy_pvs: Dict[str, Tuple[str, str]] = field(default_factory=lambda: {
         'HXX': ('HXX:DG1:BMMON:XPOS', 'HXX:DG1:BMMON:YPOS'),
-        'DG1': ('MFX:DG1:BMMON:XPOS', 'MFX:DG1:BMMON:YPOS'),
-        'DG2': ('MFX:DG2:BMMON:XPOS', 'MFX:DG2:BMMON:YPOS')})
+        'DG1': ('MFX:DG1:W8:01:XPOS', 'MFX:DG1:W8:01:YPOS'),      # LIKELY, confirm in Tier 1
+        'DG2': ('MFX:DG2:W8:01:XPOS', 'MFX:DG2:W8:01:YPOS')})     # LIKELY, confirm in Tier 1
     monitor_z_m: Dict[str, float] = field(default_factory=lambda: {
         'HXX': 810.332, 'DG1': 1019.59, 'DG2': 1021.54})
-    never_use: str = 'MFX:DG1:W8:01'                      # DECIDED (D24): never "DG1"
+    # D24 named the untimed MFX:DG1:W8:01 box; since ~11-04 that prefix is the
+    # timed DG1 wave8 and the old BMMON PVs are frozen. LIKELY, PI to rule (D24).
+    never_use: str = 'MFX:DG1:BMMON:SUM'
     ca_min_updates_per_s: float = 5.0                     # OPEN 6
     ca_min_updates_per_read: int = 2                      # fewer updates in a read -> flagged
 
@@ -159,9 +179,9 @@ class XRTProfile:
     xrt_acquire_pv: str = 'XRT:ZYLA:CAM:01:Acquire'                # read only (left acquiring)
     xrt_image_pv: str = 'XRT:ZYLA:CAM:01:IMAGE1:ArrayData'
     xrt_full_scale_adu: int = 65535
-    # gain PV name to confirm
+    # CONFIRMED (archiver), read only
     xrt_exposure_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
-        'exposure_s': 'XRT:ZYLA:CAM:01:AcquireTime_RBV', 'gain': None})
+        'exposure_s': 'XRT:ZYLA:CAM:01:AcquireTime_RBV', 'gain': 'XRT:ZYLA:CAM:01:Gain_RBV'})
     xrt_filter_pv: str = 'XRT:HXS:FILTER'                 # N3 (filter wheel = XRT arm)
     xrt_filter_motor: str = 'STEP:XRT1:446'
     xrt_fe_foil_position: Optional[str] = None            # to confirm (Tier 1)
@@ -192,7 +212,7 @@ class Optics:
     tfs_stage_pv: str = 'MFX:TFS:MMS:21'
     tfs_prefocus_pv: str = 'MFX:DIA:XFLS'
     tfs_interlock_pv: str = 'MFX:LENS:BEAM'
-    tfs_radius_pv: str = 'MFX:LENS:BEAM:TFS_RADIUS'       # to confirm
+    tfs_radius_pv: str = 'MFX:LENS:BEAM:TFS_RADIUS'       # CONFIRMED (archiver)
     tfs_lenses_xanes: Tuple[int, ...] = (4, 5, 6)         # DECIDED (D28)
     tfs_track_csv: str = 'reference/lens_plan_tracks.csv'  # scenario B
     tfs_track: Tuple[Tuple[float, float], ...] = _TRACK_B
@@ -204,13 +224,15 @@ class Optics:
     att_mfx_move_timeout_s: float = 30.0                  # ASSUMED
     att_blade11_clear_s: float = 10.0                     # D78: wait for T back to 1 after a lens move
     att_at2l0: str = 'at2l0'                              # read only, never written (D58)
-    att_at2l0_trans_pv: Optional[str] = None              # to confirm
-    att_mfx_trans_pv: Optional[str] = None                # to confirm; att.position until named
+    att_at2l0_trans_pv: Optional[str] = 'AT2L0:CALC:SYS:ActualTransmission_RBV'   # CONFIRMED, read only
+    # CONFIRMED (pcdsdevices AttBase.readback); writes go through the hutch 'att'
+    # object (att(T) -> MFX:ATT:COM:R_DES), never a caput here
+    att_mfx_trans_pv: Optional[str] = 'MFX:ATT:COM:R_CUR'
     pulse_picker: str = 'mfx_pulsepicker'
-    # IP inline camera 'Inline_Alvium' (D73): PV None until the online agents
-    # confirm it (MFX:GIGE:LBL:01 is a candidate to check, not a default)
+    # IP inline camera 'Inline_Alvium' (D73) = MFX:ALV:09, CONFIRMED (Step 0
+    # section 4; MFX:GIGE:LBL:01 is disabled). DG1/DG2 YAG PVs CONFIRMED.
     yag_cams: Dict[str, Optional[str]] = field(default_factory=lambda: {
-        'DG1': 'MFX:GIGE:DG1:YAG', 'DG2': 'MFX:GIGE:DG2:YAG', 'IP': None})
+        'DG1': 'MFX:GIGE:DG1:YAG', 'DG2': 'MFX:GIGE:DG2:YAG', 'IP': 'MFX:ALV:09'})
     yag_cam_names: Dict[str, str] = field(default_factory=lambda: {'IP': 'Inline_Alvium'})
     yag_um_per_px: Dict[str, Optional[float]] = field(default_factory=lambda: {
         'DG1': None, 'DG2': None, 'IP': None})
@@ -218,9 +240,12 @@ class Optics:
     yag_exposure_pvs: Dict[str, Dict[str, Optional[str]]] = field(default_factory=lambda: {
         'DG1': {'exposure_s': 'MFX:GIGE:DG1:YAG:AcquireTime_RBV', 'gain': 'MFX:GIGE:DG1:YAG:Gain_RBV'},
         'DG2': {'exposure_s': 'MFX:GIGE:DG2:YAG:AcquireTime_RBV', 'gain': 'MFX:GIGE:DG2:YAG:Gain_RBV'},
-        'IP': {'exposure_s': None, 'gain': None}})
+        # LIKELY, confirm in Tier 1 (areaDetector names; not archived)
+        'IP': {'exposure_s': 'MFX:ALV:09:AcquireTime_RBV', 'gain': 'MFX:ALV:09:Gain_RBV'}})
     color_mode_pvs: Dict[str, Optional[str]] = field(default_factory=lambda: {
-        'IP': None, 'DG2': 'MFX:GIGE:DG2:YAG:ColorMode_RBV'})
+        'IP': 'MFX:ALV:09:ColorMode_RBV',                 # LIKELY, confirm in Tier 1 (mono model)
+        'DG1': 'MFX:GIGE:DG1:YAG:ColorMode_RBV',
+        'DG2': 'MFX:GIGE:DG2:YAG:ColorMode_RBV'})
     ip_target_pv: Optional[str] = None                    # IP foil in/out is an operator action
 
 
@@ -230,19 +255,24 @@ class Optics:
 
 @dataclass(frozen=True)
 class Detection:
-    jungfrau_alias: Optional[str] = None                  # AMI Q1, to confirm
+    jungfrau_alias: Optional[str] = 'jungfrau'            # CONFIRMED (psana detnames)
+    gas_detector_alias: str = 'gasdet'                    # CONFIRMED (psana detnames)
     rowland: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'LiNbO3 (2 3 -4)', 'radius_mm': 200, 'line': 'Fe Ka1',  # line OPEN 4
         'bragg_deg': 80.7})
-    # von Hamos crystal-6 motors (D73); PVs from Tier 1; {} warns
-    rowland_motors: Dict[str, str] = field(default_factory=dict)
+    # von Hamos crystal-6 motors (D73), CONFIRMED (Step 0 section 5); read .RBV only
+    rowland_motors: Dict[str, str] = field(default_factory=lambda: {
+        'x': 'MFX:SPEC:C6:X', 'rot': 'MFX:SPEC:C6:ROT', 'tilt': 'MFX:SPEC:C6:TILT'})
     seer: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'Ge(620)', 'radius_mm': 250, 'd_A': 0.8946, 'bragg_deg_7122': 76.6})
     seer_detector: Dict[str, Any] = field(default_factory=lambda: {
-        'name': 'epix100', 'daq_alias': None, 'roi_px': (100, 620), 'rotation_deg': -1.6})
+        'name': 'epix100', 'daq_alias': 'epix100_1',      # LIKELY, confirm in Tier 1
+        'roi_px': (100, 620), 'rotation_deg': -1.6})
     seer_parker: Dict[str, str] = field(default_factory=lambda: {
         'z': 'MFX:USR:MMS:08', 'y': 'MFX:USR:MMS:09'})    # axis label of :08 to confirm
-    seer_kapton_flag_pv: Optional[str] = None             # shutter 4; PV to confirm (N11)
+    # shutter 4 "SEER Spec Flipper": LIKELY, confirm in Tier 1. An OUTPUT: read
+    # only, never written; which value is IN is unknown (recorded, no gate)
+    seer_kapton_flag_pv: Optional[str] = 'MFX:USR:ao1:4'
     seer_crystal_motors: Tuple[str, ...] = ()             # OPEN 11; never moved
 
 
@@ -408,6 +438,22 @@ class HutchProfile:
 
     def results_root_path(self) -> Path:
         return Path(self.identity.results_root.format(experiment=self.identity.experiment))
+
+    def results_roots(self) -> List[Path]:
+        """Candidate results roots in order (expanded); the session uses the first writable."""
+        import os
+        exp = self.identity.experiment
+        out = []
+        for c in (self.identity.results_root_candidates or (self.identity.results_root,)):
+            out.append(Path(os.path.expanduser(c.format(experiment=exp))))
+        return out
+
+    def fragment_dirs(self, shift_id: str) -> List[Path]:
+        """ARP fragment folders of ``shift_id`` under ``fragments_roots``."""
+        import os
+        exp = self.identity.experiment
+        return [Path(os.path.expanduser(r.format(experiment=exp))) / ('shift_%s' % shift_id) / 'calib'
+                / 'fragments' for r in (self.identity.fragments_roots or ())]
 
 
 def _tuplify(v):

@@ -719,6 +719,9 @@ class CalibrationRecord:
         self.data.setdefault('ledger', {})
         self.data.setdefault('pending', {})
         self._counter = 0
+        # more fragment folders to read (profile fragments_roots: ARP writes to the
+        # experiment results dir when the session's own folder is elsewhere)
+        self.extra_fragment_dirs = []       # type: List[Path]
 
     # ---- files -----------------------------------------------------------
 
@@ -729,6 +732,10 @@ class CalibrationRecord:
     @property
     def fragments_dir(self) -> Path:
         return self.calib_dir / 'fragments'
+
+    def fragment_dirs(self) -> List[Path]:
+        """Own ``calib/fragments`` plus ``extra_fragment_dirs`` (deduplicated)."""
+        return _dedup_dirs([self.fragments_dir] + [Path(d) for d in self.extra_fragment_dirs])
 
     @property
     def latest_path(self) -> Path:
@@ -1199,7 +1206,7 @@ class CalibrationRecord:
         """This shift's ARP fragments ``calib/fragments/run<NNNN>_<name>.json``,
         oldest first (run number, then mtime). Each dict gets ``_file`` and
         ``_run``. Fragments of another shift_id are skipped (warning)."""
-        return list_fragments(self.fragments_dir, self.shift_id, name=name,
+        return list_fragments(self.fragment_dirs(), self.shift_id, name=name,
                               printer=self._say if warn else None)
 
     def latest_fragment(self, name: str) -> Optional[dict]:
@@ -1559,12 +1566,25 @@ def fragment_path(shift_dir, run: int, name: str) -> Path:
 def list_fragments(fragments_dir, shift_id: Optional[str], name: Optional[str] = None,
                    printer: Optional[Callable] = None) -> List[dict]:
     """Read fragments, oldest first; skip other shifts and unreadable files.
-    Pure read; never edits a fragment."""
+    Pure read; never edits a fragment. ``fragments_dir`` may be a list of
+    folders (a file name seen in an earlier folder is not read again)."""
     out = []
-    d = Path(fragments_dir)
-    if not d.is_dir():
-        return out
-    for p in d.iterdir():
+    if isinstance(fragments_dir, (list, tuple)):
+        dirs = _dedup_dirs([Path(x) for x in fragments_dir])
+    else:
+        dirs = [Path(fragments_dir)]
+    paths, seen = [], set()
+    for d in dirs:
+        try:
+            if not d.is_dir():
+                continue
+            for p in d.iterdir():
+                if p.name not in seen:
+                    seen.add(p.name)
+                    paths.append(p)
+        except OSError:
+            continue
+    for p in paths:
         m = _FRAG_RE.match(p.name)
         if not m:
             continue
@@ -1592,6 +1612,19 @@ def list_fragments(fragments_dir, shift_id: Optional[str], name: Optional[str] =
             fr['_mtime'] = 0.0
         out.append(fr)
     out.sort(key=lambda f: (f['_run'], f['_mtime']))
+    return out
+
+
+def _dedup_dirs(dirs) -> List[Path]:
+    out, seen = [], set()
+    for d in dirs:
+        try:
+            key = str(Path(d).resolve())
+        except Exception:
+            key = str(d)
+        if key not in seen:
+            seen.add(key)
+            out.append(Path(d))
     return out
 
 
