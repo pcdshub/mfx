@@ -179,11 +179,11 @@ def _pick_results_root(profile, shift_id):
 class User:
     """Seeded DCCM XAS, mfx102094727. x.help() lists the methods."""
 
-    def __init__(self, live=True, results_root=None, shift_id=None, profile=None, ask=None):
-        self.profile = profile or MFX_PROFILE
+    def __init__(self, live=True, results_root=None, shift_id=None, profile=None, ask=None, devices=None):
+        self.profile = profile or (devices.profile if devices is not None else MFX_PROFILE)
         self._live = bool(live)
         self._ask = ask or input
-        self._dev = None
+        self._dev = devices          # tests inject Devices.simulated(...); live devices are built lazily
         self._dev_error = None
         self._sess = None
         self._explicit_shift = shift_id is not None
