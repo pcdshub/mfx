@@ -45,12 +45,16 @@ def find_line_roi(img: np.ndarray, modules: Optional[List[int]] = None, n_module
     if a.ndim == 2:
         a = a[None]
     a = np.nan_to_num(a)
-    tot = a.reshape(a.shape[0], -1).sum(1)
+    flat = a.reshape(a.shape[0], -1)
+    hi = np.percentile(flat, 99.9, axis=1)[:, None]
+    tot = np.minimum(flat, np.where(hi > 0, hi, np.inf)).sum(1)   # hot pixels clipped
     if modules is None:
         modules = [int(i) for i in np.argsort(tot)[::-1][:n_modules] if tot[i] > 0]
     rois = {}
     for m in modules:
         im = a[m]
+        hi = np.percentile(im, 99.9)
+        im = np.minimum(im, hi) if hi > 0 else im           # hot pixels do not set the line
         prow, pcol = im.sum(1), im.sum(0)       # projections onto rows / columns
         # the line runs along one axis: the projection across it is peaked
         pk_r = (prow.max() - np.median(prow)) / (np.std(prow) + 1e-12)

@@ -400,6 +400,11 @@ def read_smd(path, heavy: bool = False, keys: Dict[str, List[str]] = None) -> Di
         if 'seeded_xas' in h:                            # producer provenance (PA0 outputs)
             for k, v in h['seeded_xas'].attrs.items():
                 out['meta'][k] = v.decode() if isinstance(v, bytes) else v
+            for k, ds in h['seeded_xas'].items():
+                if isinstance(ds, h5py.Dataset) and ds.shape == ():
+                    v = ds[()]
+                    out['meta'][k] = v.decode() if isinstance(v, bytes) else (
+                        v.item() if hasattr(v, 'item') else v)
         for k, v in h.attrs.items():
             out['meta'].setdefault(k, v.decode() if isinstance(v, bytes) else v)
     if 'timestamp' not in out:
