@@ -761,9 +761,10 @@ class User:
         Pass: every wave8 within 0.1 mm. Proposes 'trajectory_s1_seeded'."""
         return self._do('s1_check', steps.s1_check, cams=cams, frames=frames)
 
-    def d1_seeded(self, energies=D1_ENERGIES_EV, dwell=D1_DWELL_S, wide_half=SUBSCAN_WIDE_HALF_EV, record=True,
+    def d1_seeded(self, energies=None, dwell=D1_DWELL_S, wide_half=3.0, record=True,
                   force=False, reason=''):
-        """D1-seeded. One run at 7090, 7122, 7155 eV: wide SET1 search (17 x 1 s) then subscans, 12 s dwells (~2-3 min).
+        """D1-seeded. Default: ONE point at the present DCCM energy (where the seeding is tuned), SET1 search +-3 eV
+        (7 x 1 s) then a subscan and a 12 s dwell (~40 s). energies=(...) / wide_half=8 for the old 3-energy version.
         Pass: subscans ok, seeded/SASE >= 1.5. Proposes 'd1_seeded'."""
         return self._do('d1_seeded', steps.d1_seeded, energies=energies, dwell=dwell, wide_half=wide_half,
                         record=record, force=force, reason=reason)

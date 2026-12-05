@@ -1804,9 +1804,21 @@ def _sub_settings(s: Session):
                               seed_ctrl=s.settings.seed_ctrl)
 
 
-def d1_seeded(s: Session, energies=D1_ENERGIES_EV, dwell=D1_DWELL_S, wide_half=SUBSCAN_WIDE_HALF_EV,
+def d1_seeded(s: Session, energies=None, dwell=D1_DWELL_S, wide_half=3.0,
               record=True, force=False, reason='') -> StepResult:
     d = s.dev
+    if energies is None:
+        # PI 12-04: stay where the seeding is tuned: one energy = the present DCCM energy (+ offset), small search
+        off, _ = dccm_offset(s)
+        e_now = _f(d.dccm_rbv_eV()[0]) + off
+        energies = (round(e_now, 2),)
+        o_start = _f(d.get(s.profile.vernier_pv)) - _f(d.dccm_rbv_eV()[0])     # present SET1 - DCCM
+        if not _fin(o_start):
+            o_start = 0.0
+        s.print(f"D1 at the present energy {e_now:.2f} eV only, SET1 search +-{wide_half:g} eV around the present "
+                f"SET1 (offset {o_start:+.2f} eV)")
+    else:
+        o_start = 0.0
     g = calib.guard_d1_seeded(s.rec, now=s.now(), shifts=s.shifts)
     g.dccm_state(d.dccm_state(), 'IN')
     g.beam_mode(s.settings.beam_mode, 'seeded')
@@ -1823,7 +1835,7 @@ def d1_seeded(s: Session, energies=D1_ENERGIES_EV, dwell=D1_DWELL_S, wide_half=S
     def hook(eng, i, spec, ctx):
         sub = ss.Subscan(d, s.clock, _sub_settings(s), row=eng.row)
         if o_prev[0] is None:
-            r = sub.wide_search(ctx['e_sp'], 0.0, half=wide_half, point_index=i, e_real=spec.e_real,
+            r = sub.wide_search(ctx['e_sp'], o_start, half=wide_half, point_index=i, e_real=spec.e_real,
                                 k_centre=win.centre_eV)
         else:
             r = sub.run(ctx['e_sp'], o_prev[0], point_index=i, e_real=spec.e_real, k_centre=win.centre_eV)
