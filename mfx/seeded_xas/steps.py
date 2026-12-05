@@ -205,9 +205,18 @@ def k_offset_dccm(s: Session):
 
 def k_window(s: Session, k_request: Optional[float] = None) -> KWindow:
     off, _ = dccm_offset(s)
-    kd, _ = k_offset_dccm(s)
+    kd, k_acc = k_offset_dccm(s)
     k_real = kd + off
-    if k_request is None:
+    cur = _f(s.dev.get(s.profile.k_pv)) if k_request is None and not k_acc else None
+    if cur is not None and _fin(cur):
+        # no K offset accepted this shift (S7 not run / forced): keep the K that ACR set, never move K on a guess
+        k, c = float(cur), float(cur) + k_real
+        try:
+            s.engine.kreq.reached_from_below = k        # K is where ACR put it: no approach move either
+        except Exception:
+            pass
+        s.print(f"NOTE k_offset not accepted: K stays at SET2 {cur:.1f} eV (no SET2 write)")
+    elif k_request is None:
         k, c = sc.place_k(k_real)
     else:
         k, c = float(k_request), float(k_request) + k_real
