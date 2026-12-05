@@ -10,7 +10,7 @@
 | Experiment | `mfx102094727` (proposal 1020947, PI Leland Gee). hutch-python loads `experiments/102094727.py`; the User instance is `x`. Shift ID `20261204N`. |
 | Code | pcdshub/mfx branch `1020947-seeded-xas`, cut from `1020945-undulator-1116` (d5e5602). Includes Amine's TFS ring alignment (PR #324). `x.status()` prints the commit. None of the new code has run on hardware. |
 | Beam | SASE through the DCCM first (~100 min of pure SASE asked), then self-seeded (HXRSS). Seeding deadline **00:00**: if seeded beam is not ready, SASE production to the end. |
-| Lenses | TFS 04, 05, 06 (58.8 µm), **no prefocus, TFS interlock active** (D79). Legal over the whole scan; trips only above ~8.19 keV. Stage parked at the S9 waist (model 168.8 mm at 7122 eV). |
+| Lenses | **TFS 04, 05, 06** (58.8 µm), **no prefocus, TFS interlock active** (D79). Out until S3; in from S3 on. Stage parked at the S9 waist (model 168.8 mm at 7122 eV). Section 4b. |
 | Detectors | Rowland spectrometer (LiNbO3 (2 3 -4), R 200 mm, Fe Kα1) on **ePix100 `epix100_0`** = the HERFD signal. SEER (Ge(620), R 250 mm) on **ePix100 `epix100_1`**. Jungfrau 16M = forward scattering. XRT spectrometer Zyla upstream. I0 = MFX:DG2 (default), DG1 recorded; throughput monitor HXX:DG1 / gas detector. |
 | Energy scale | XRT Fe foil first inflection = **7111.2 eV**, always. DCCM offset (step S4) is a software constant. Nothing from an earlier shift is a calibration. |
 | Scan | 51 points: 7085-7100/5, 7105-7109/1, 7110-7117/0.5, 7118-7140/1, 7145-7160/5 eV; 3 s dwell; a 5-point subscan of the vernier (SET1) at every point; ~11-12 min per scan; one K window, no K step. One free-running DAQ run per scan. |
@@ -46,7 +46,7 @@
 
 ## Contents
 
-Part 1. Procedures: 1 Shift at a glance · 2 Before the shift · 3 Pre-experiment checklist · 4 Start of shift: code · 4a Seeing the detectors: one AMI graph · 5 18:00 beam alignment and crosshairs (pink) · 6 Rowland alignment and the pink CRL test · 7 18:45 DCCM in, first use · 8 19:00 pure SASE calibration (S7, S4, S6, D1) · 9 Phase W: alignment with the DCCM in, SASE filler · 10 Seeded block and production · 11 When things fail · 12 06:00 end of shift and post-experiment checklist.
+Part 1. Procedures: 1 Shift at a glance · 2 Before the shift · 3 Pre-experiment checklist · 4 Start of shift: code · 4a Seeing the detectors: one AMI graph · 4b Lenses (CRLs) · 5 18:00 beam alignment and crosshairs (pink) · 6 Rowland alignment and the pink CRL test · 7 18:45 DCCM in, first use · 8 19:00 pure SASE calibration (S7, S4, S6, D1) · 9 Phase W: alignment with the DCCM in, SASE filler · 10 Seeded block and production · 11 When things fail · 12 06:00 end of shift and post-experiment checklist.
 Part 2. Reference: A What the code does automatically · B PVs and devices · C Constants and guards · D Risks and assumptions · E What each step does.
 
 <div class="pb"></div>
@@ -155,6 +155,41 @@ Load **one** file in the AMI client on mfx-daq: **`/sdf/home/l/lbgee/fc_files/se
 **Constants.** When hutch python prints `AMI constants <file> ... paste into ...`, paste that file into the `constants` node (between runs). Until then the graph uses defaults (I0 = DG2, gas detector cut 0.02 mJ).
 
 Not yet verified live: that the images update at the expected rate (replay loaded without errors but the image fetch was not confirmed). If images do not appear, open a plain AMI image view of `epix100_0:raw:calib`, `epix100_1:raw:calib`, `jungfrau:raw:image`.
+
+## 4b. Lenses (CRLs): what goes in, when, and how
+
+**Set: TFS 04, 05, 06** (250 + 200 + 125 µm, combined radius **58.8 µm**), **no prefocus** (`mfx_prefocus` / `MFX:DIA:XFLS` OUT), TFS interlock **active, not bypassed** (D79). Legal over 7050-8120 eV (trips only above ~8.19 keV); transmission ~20 %; spot ~2 µm at the waist.
+
+| When | Lenses |
+|---|---|
+| Phase P (pink): crosshairs, E1, Rowland | **all out** |
+| Pink CRL test (Amine) | his code inserts/aligns; **ends all out** |
+| First use, phase S (S7, S4, S6, D1), S1, S2 | **all out** |
+| S3 of record (Amine, DCCM in) | his `tfs.align` leaves exactly **04, 05, 06 in** |
+| S9 onward (focus, S10, S8, acceptance, production) | **04, 05, 06 in**, stage parked at the S9 waist |
+
+Stage (`tfs.translation`, `MFX:TFS:MMS:21`), model for 04,05,06: **168.8 mm at 7122 eV** (196.5 mm at 7100, 215.3 mm at 7085, 120.9 mm at 7160). It stays at the S9 waist for the whole scan (no tracking tonight).
+
+In mfx3 (read-only checks first):
+
+```
+tfs.try_combo(energy=7122, tfs=[4, 5, 6])   # calculation only: prints radius 58.8 um, focal length; moves nothing
+tfs.bypass.get()                            # must be 0 (interlock not bypassed, D79)
+tfs.beam_energy.get()                       # interlock energy (MFX:LENS:BEAM:ENERGY), should read ~7.1 keV
+mfx_prefocus.position                       # must be 'OUT'
+```
+
+By hand, only if Amine's code is not doing it (DCCM in: pulse picker is the beam block, never the attenuator):
+
+```
+tfs.translation.mv(168.8)                   # stage first (model waist at 7122 eV)
+pp.close()                                  # beam block
+tfs.tfs_04.insert(); tfs.tfs_05.insert(); tfs.tfs_06.insert()
+# wait for the attenuator readback MFX:ATT:COM:R_CUR to read 1 (blade 11), then
+pp.open()
+tfs.remove_all()                            # all TFS lenses out
+```
+
 
 <div class="pb"></div>
 
