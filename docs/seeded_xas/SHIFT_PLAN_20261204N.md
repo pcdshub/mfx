@@ -60,7 +60,7 @@ short of time, nothing downstream refuses), **man** = done by hand / by someone 
 |---|---|---|---|
 | 18 | `x.beam_mode('sase')` | | G |
 | 19 | `x.s7_k_offset()` → check printout → `x.cal_accept('k_offset')` | K-request scan, SASE centre on HXX:DG1/GDET → K offset | **G** |
-| 20 | `x.s4_dccm_foil()` → `x.cal_accept('dccm_offset')` | DCCM scan over the XRT Fe foil edge, offset = 7111.2 − inflection (|off| ≤ 5 eV, σ ≤ 0.1 eV). Fallbacks: `norm='inout'`; wide `segments=((7070, 7160, 1.0),)` | **G** |
+| 20 | `x.s4_dccm_foil()` → `x.cal_accept('dccm_offset')` | DCCM scan over the XRT Fe foil edge, offset = 7111.2 − inflection (offset within ±5 eV, σ ≤ 0.1 eV). Fallbacks: `norm='inout'`; wide `segments=((7070, 7160, 1.0),)` | **G** |
 | 21 | `x.set_sample('none')`; `x.s6_spec_maps()` → `x.cal_accept('xrt_map')` | XRT pixel→energy map | r |
 | 22 | `x.d1_sase()` → `x.cal_accept('d1_sase')` | SASE throughput reference (needed for SASE acceptance) | G (SASE) |
 | 23 | **phone ACR: start seeding** | | |
