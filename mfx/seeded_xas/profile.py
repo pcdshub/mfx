@@ -189,8 +189,8 @@ class XRTProfile:
     xrt_filter_motor: str = 'STEP:XRT1:446'
     xrt_filter_tol_deg: float = 0.1
     xrt_filter_timeout_s: float = 30.0
-    xrt_fe_foil_position: Optional[Union[float, str]] = None   # deg (motor mode), to confirm (Tier 1)
-    xrt_foil_out_position: Optional[Union[float, str]] = None  # deg (motor mode), to confirm (Tier 1)
+    xrt_fe_foil_position: Optional[Union[float, str]] = 36.0   # deg, STEP:XRT1:446 = Fe foil (PI 12-04)
+    xrt_foil_out_position: Optional[Union[float, str]] = 0.0   # deg, STEP:XRT1:446 = no foil (PI 12-04)
     xrt_foil_location: str = 'branch'                     # DECIDED (D72); record only
     xrt_park_eV: float = 7122.5                           # ASSUMED
     xrt_crystal_offset_deg: float = -1.3                  # starting guess only (D5)
