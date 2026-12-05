@@ -628,7 +628,7 @@ def beam_mode(s: Session, mode, retune=False, keep=False, force=False, reason=''
         _setting(s, 'beam_mode', 'sase', reason or 'beam_mode')
     else:
         dl = calib.seeding_deadline(s.shift_id, s.shifts)
-        if dl is not None and calib.to_local(s.now()) > dl and s.rec.accepted('d1_seeded') is None \
+        if calib.TIME_GUARDS and dl is not None and calib.to_local(s.now()) > dl and s.rec.accepted('d1_seeded') is None \
                 and not force:
             raise StepError(f"seeding deadline {dl:%H:%M} passed and no D1-seeded this shift (D31): "
                             f"SASE production for the rest of the shift; force=True, reason=... to override")
