@@ -166,6 +166,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  phase W    x.s1_crosshairs() x.s2_dccm_walk() x.s3_crl_align((4, 5, 6)) x.s9_focus((4, 5, 6)) x.s10_seer_align()
             x.s5_xrt_position() x.s8_lag_test() x.acceptance(mode='sase') x.sase_xanes(n)
  SEER       x.seer_check() x.seer_save(tag) x.seer_restore(tag)
+ goto       x.goto(E)  DCCM to E - offset, SET1 to DCCM + seed offset (true energy E)
  overlap    x.overlap(half=5, step=0.5)  SET1 scan over the fixed DCCM, sets SET1 to the peak
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
@@ -742,6 +743,15 @@ class User:
         """S8. Asks 'BYKIK drops on?'. One 360 s run at 7130 eV on the IP foil; lag verdict from ARP."""
         return self._do('s8_lag_test', steps.s8_lag_test, energy=energy, run_s=run_s, record=record, force=force,
                         reason=reason)
+
+    def goto(self, energy, seed=True, backlash=1.0):
+        """Move to a TRUE photon energy (eV): DCCM to E - accepted DCCM offset, approached from below; SET1 to
+        DCCM + seed_offset_eV (seeded overlap), from below. seed=False leaves SET1. DCCM out: SET1 to E only."""
+        try:
+            from mfx.seeded_xas.basic import goto
+            return goto(self, energy, seed=seed, backlash=backlash)
+        except Exception as e:
+            print(f"FAIL goto: {type(e).__name__}: {e}")
 
     def overlap(self, half=5.0, step=0.5, read_s=1.0, centre=None, set_peak=True, monitor=None, record=True,
                 update_offset=True, backlash=1.0):

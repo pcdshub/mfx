@@ -230,3 +230,38 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
     x.log(msg)
     return dict(peak_set1_eV=peak, dccm_eV=dccm, offset_eV=(peak - dccm) if peak is not None else None, rows=rows,
                 run=run, csv=str(out))
+
+
+def goto(x, e_eV, seed=True, backlash=1.0):
+    """Move to a true photon energy: DCCM to E - dccm_offset (accepted this shift, else 0), from below; SET1 to
+    DCCM + seed_offset_eV (seed=True; seed=False leaves SET1), from below. DCCM out: SET1 only, to E."""
+    d = x.dev
+    off = 0.0
+    try:
+        acc = x.rec.accepted('dccm_offset')
+        off = float(acc['value']) if acc else 0.0
+    except Exception:
+        off = 0.0
+    so = float(getattr(x.profile, 'seed_offset_eV', 0.0) or 0.0)
+    vr = VernierRequest(d, d.clock)
+    st = d.dccm_state()
+    if st == 'IN':
+        sp = float(e_eV) - off
+        try:
+            last = d.dccm_setpoint_eV()
+        except Exception:
+            last = None
+        m = dccm_from_below(d, sp, back=backlash, last=last)
+        msg = f"goto {e_eV:.2f} eV: DCCM {sp:.2f} (offset {off:+.2f}, rbv {m.get('rbv_eV', float('nan')):.3f})"
+        if seed:
+            s1 = sp + so
+            vr.write(s1 - backlash, settle_s=0.0)
+            vr.write(s1, settle_s=0.3)
+            msg += f", SET1 {s1:.2f} (seed offset {so:+.2f})"
+    else:
+        s1 = float(e_eV)
+        vr.write(s1 - backlash, settle_s=0.0)
+        vr.write(s1, settle_s=0.3)
+        msg = f"goto {e_eV:.2f} eV: DCCM {st}, SET1 {s1:.2f}"
+    print(msg)
+    return msg
