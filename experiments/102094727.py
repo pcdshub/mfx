@@ -367,10 +367,24 @@ class User:
         """Print the post-shift checklist."""
         print(_CHECK_POST)
 
-    def status(self):
+    def status(self, elog=False):
         """Read-only overview: shift id, seeding deadline, results folder, settings, steps, accepted and pending
         constants, write locks, and live PVs (SET1/SET2/AO805, DCCM, XRT, TFS, attenuator, pulse picker, monitors).
-        Writes nothing."""
+        Writes nothing; elog=True also posts the printout to the eLog (tag status)."""
+        if elog:
+            import contextlib, io, re
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self._status()
+            text = buf.getvalue()
+            print(text, end='')
+            plain = re.sub(r'\x1b\[[0-9;]*m', '', text)
+            err = self._post(plain, tag='status', quiet=True)
+            print("eLog: status posted" if err is None else f"eLog: status NOT posted: {err}")
+            return
+        self._status()
+
+    def _status(self):
         def show(label, fn):
             try:
                 print(f"  {label:28s} {fn()}")
