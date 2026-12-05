@@ -158,6 +158,8 @@ Not yet verified live: that the images update at the expected rate (replay loade
 
 ## 4b. Lenses (CRLs): what goes in, when, and how
 
+<div class="rule"><b>THE PREFOCUS LENS IS NOT USED. EVER. TONIGHT.</b> Never insert <code>mfx_prefocus</code> (<code>MFX:DIA:XFLS</code>, 750 µm). Do not run <code>tfs.find_best_combo()</code>, <code>tfs.focus_at()</code> or <code>tfs.set()</code>: they pick the 750 prefocus by default at 7.1 keV. <code>tfs.try_combo(energy=7122, tfs=[4, 5, 6])</code> prints "750 um prefocusing lens is recommended": ignore it. The scans, S3 and S9 refuse while the prefocus reads anything but OUT.</div>
+
 **Set: TFS 04, 05, 06** (250 + 200 + 125 µm, combined radius **58.8 µm**), **no prefocus** (`mfx_prefocus` / `MFX:DIA:XFLS` OUT), TFS interlock **active, not bypassed** (D79). Legal over 7050-8120 eV (trips only above ~8.19 keV); transmission ~20 %; spot ~2 µm at the waist.
 
 | When | Lenses |
