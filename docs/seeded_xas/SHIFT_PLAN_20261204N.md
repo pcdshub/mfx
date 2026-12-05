@@ -46,7 +46,7 @@
 
 ## Contents
 
-Part 1. Procedures: 1 Shift at a glance · 2 Before the shift · 3 Pre-experiment checklist · 4 Start of shift: code · 4a Seeing the detectors: AMI graphs · 5 18:00 beam alignment and crosshairs (pink) · 6 Rowland alignment and the pink CRL test · 7 18:45 DCCM in, first use · 8 19:00 pure SASE calibration (S7, S4, S6, D1) · 9 Phase W: alignment with the DCCM in, SASE filler · 10 Seeded block and production · 11 When things fail · 12 06:00 end of shift and post-experiment checklist.
+Part 1. Procedures: 1 Shift at a glance · 2 Before the shift · 3 Pre-experiment checklist · 4 Start of shift: code · 4a Seeing the detectors: one AMI graph · 5 18:00 beam alignment and crosshairs (pink) · 6 Rowland alignment and the pink CRL test · 7 18:45 DCCM in, first use · 8 19:00 pure SASE calibration (S7, S4, S6, D1) · 9 Phase W: alignment with the DCCM in, SASE filler · 10 Seeded block and production · 11 When things fail · 12 06:00 end of shift and post-experiment checklist.
 Part 2. Reference: A What the code does automatically · B PVs and devices · C Constants and guards · D Risks and assumptions · E What each step does.
 
 <div class="pb"></div>
@@ -101,7 +101,7 @@ Everything here happens before beam. A short form prints in mfx3 with `x.checkli
 **Detectors and analysis**
 
 - ☐ **Darks:** epix100_0 (Rowland), epix100_1 (SEER), Zyla, Jungfrau (pulse picker closed). After each: `x.log('DARK epix100_0 run <n>')` etc.
-- ☐ **AMI:** load `ami2/seeded_xas/graphs/mfx_seeded_core.fc`, `_cal.fc`; later `_subscan.fc`, `_prod.fc`. Paste the AMI constants file into each `constants` node whenever hutch python prints `AMI constants ... paste into ...` (between runs).
+- ☐ **AMI:** load `mfx_seeded_all.fc` (section 4a); detector images up. Paste the AMI constants file into its `constants` node whenever hutch python prints `AMI constants ... paste into ...` (between runs).
 - ☐ **ARP:** end-of-run job per `offline/arp/README.md`.
 - ☐ **Kapton flag** (SEER scatter target) control known; IP foil and jet positions known.
 
@@ -137,21 +137,24 @@ x.dry_run()              # whole sequence on simulated devices, moves nothing
 x.procedure('P')         # also 'first_use', 'S', 'W', 'D', 'end'
 ```
 
-## 4a. Seeing the detectors: AMI graphs
+## 4a. Seeing the detectors: one AMI graph
 
-The `.fc` files are on the branch in `ami2/seeded_xas/graphs/` (deployed clone: `/cds/group/pcds/pyps/apps/hutch-python/mfx/ami2/seeded_xas/graphs/`) and copied to **`/sdf/home/l/lbgee/fc_files/seeded_1020947/`**. Load them in the AMI client on mfx-daq (File, Load). They are small on purpose: ROIs and sums run on the workers, only one binned image per graph, no Jungfrau.
+Load **one** file in the AMI client on mfx-daq: **`/sdf/home/l/lbgee/fc_files/seeded_1020947/mfx_seeded_all.fc`** (also on the branch, `ami2/seeded_xas/graphs/`). If it runs slowly, load `mfx_seeded_all_nojungfrau.fc` instead (same graph without the Jungfrau image, which costs the most to decode).
 
-| Graph (file) | Load when | Shows |
-|---|---|---|
-| `core` (`mfx_seeded_core.fc`) | all shift | gas detector, HXX:DG1, DG1, DG2 strip charts; throughput HXX:DG1/GDET; SEER line on epix100_1 and its centroid; lag check epix100_0 ROI vs DG1/DG2; constants status |
-| `cal` (`mfx_seeded_cal.fc`) | phases P, S, W | **Rowland image: epix100_0, 2×2 binned** (use it to align the crystal and place the ROI); S7 SASE centre vs K; S6 XRT/SEER maps; S4 foil edge |
-| `trouble` (`mfx_seeded_trouble.fc`) | pink, troubleshooting | one camera image (4×4 binned), centroid, max ADU (saturation) |
-| `subscan` (`mfx_seeded_subscan.fc`) | from first use | newest subscan window: throughput per SET1 sub-step, AMI centre vs hutch centre |
-| `prod` (`mfx_seeded_prod.fc`) | acceptance and production | live XANES: epix100_0 ROI / DG2 vs DCCM energy (from the DCCM TH1 angle, uncalibrated), edge-jump check |
+| Part of the graph | What it shows |
+|---|---|
+| **Detector images (up by default, unfiltered)** | Rowland `epix100_0` (2×2 binned), SEER `epix100_1` (2×2), Jungfrau 16M (8×8 binned, modules tiled, not true geometry); about one image per second; a max scalar next to each for saturation. Watch these for detector protection at every beam change. |
+| **ePix noise filter (spectroscopy path)** | after the images, pixels below **2 keV** are set to 0 on both ePix100s (the psana calibrated frame is already in keV: photon peak ~7 keV, noise σ ~0.25 keV). Optional variance mode (sklearn VarianceThreshold, noisy-pixel mask computed once per run): regenerate with `--epix-filter var`. A filtered Rowland image is shown for placing the ROI. |
+| **Spectroscopy** | Rowland ROI sum (filtered) = HERFD signal; SEER projection and centroid (filtered) |
+| **Beam** | gas detector, HXX:DG1, DG1, DG2 strip charts; throughput HXX:DG1 / GDET |
+| **Scan** | live XANES: Rowland ROI / DG2 vs DCCM energy (from TH1, uncalibrated); newest subscan window |
+| **constants** | the paste node (below) |
 
-**Rowland alignment view.** Load `cal`, open the epix100_0 image. If the graph misbehaves, a plain AMI view does the same job: drag the source `epix100_0:raw:calib` onto an image viewer (and `epix100_1:raw:calib` for SEER). Use that view to steer the C6 motors by hand; set the ROI box on the line in the `rowland_roi` node PARAMS (`r0,r1,c0,c1`, Apply between runs). The default ROI is the full frame until you set it.
+**Rowland alignment view.** Use the `epix100_0` image to steer the C6 motors by hand. Set the ROI on the line in the `rowland_roi` node PARAMS (`r0,r1,c0,c1`, Apply between runs); the default is the full frame.
 
-**Constants.** When hutch python prints `AMI constants <file> ... paste into core, subscan, cal, prod, trouble`, paste that file into the `constants` node of each loaded graph (between runs). Until then the graphs show "constants missing" and use defaults (I0 = DG2, gas detector cut 0.02 mJ).
+**Constants.** When hutch python prints `AMI constants <file> ... paste into ...`, paste that file into the `constants` node (between runs). Until then the graph uses defaults (I0 = DG2, gas detector cut 0.02 mJ).
+
+Not yet verified live: that the images update at the expected rate (replay loaded without errors but the image fetch was not confirmed). If images do not appear, open a plain AMI image view of `epix100_0:raw:calib`, `epix100_1:raw:calib`, `jungfrau:raw:image`.
 
 <div class="pb"></div>
 
@@ -172,8 +175,8 @@ These pink crosshairs are a starting guess. The reference trajectory of record i
 
 1. **E1, XRT park** (~3 min): `x.e1_pink_foil()` parks the XRT at 7122.5 eV (it stays parked all night) and records pink foil-out/in Zyla images. It leaves the MFX attenuator as you set it (do not pass `att=1` in pink). If the foil-out image is saturated, lower the Zyla exposure or gain and rerun.
 2. `x.set_sample('ip_foil')`; IP Fe foil into the beam.
-3. **Rowland crystal, by hand** (XES lead): von Hamos crystal-6 motors `MFX:SPEC:C6:X`, `:ROT`, `:TILT`. Watch the Fe Kα1 line on **epix100_0** in AMI (`cal` graph image, or a plain `epix100_0:raw:calib` image view, section 4a). Attenuate pink as needed. There is no automated Rowland alignment; nothing here moves by itself.
-4. **Rowland ROI**: once the line sits still, set the ROI on epix100_0 in the AMI `prod`/`core` graphs (ROI node PARAMS) and give the ROI to the analysis lead.
+3. **Rowland crystal, by hand** (XES lead): von Hamos crystal-6 motors `MFX:SPEC:C6:X`, `:ROT`, `:TILT`. Watch the Fe Kα1 line on the **epix100_0** image in `mfx_seeded_all.fc` (section 4a). Attenuate pink as needed. There is no automated Rowland alignment; nothing here moves by itself.
+4. **Rowland ROI**: once the line sits still, set the ROI on epix100_0 in the `rowland_roi` node PARAMS and give the ROI to the analysis lead.
 5. `x.rowland_align()`: records the C6 motor readbacks and takes a 60 s check run.
 6. **Pink CRL test** (~20 min, Amine/slimbark, their code). Lenses must end **out**. Then `x.s3_crl_align((4, 5, 6), test=True, external=True)` records that it ran (moves nothing).
 7. During their test, right after one lens y move: `x.blade11_watch(15)` (read only). If blade 11 stays in, the S3 of record needs a PI ruling (section 11).
@@ -249,7 +252,7 @@ x.xanes(1)                                                 # repeat to ~05:05 (~
 
 **Acceptance pass rule** (printed as a table): every point recorded; subscan fitted at ≥ 95 % of points, none at a window end after the retry; throughput near the D1 seeded level; DG1/DG2 correlate with the epix100_0 ROI at lag 0; S1' trajectory in tolerance; HERFD edge jump ≥ 10σ of the pre-edge noise (later scans ≥ 50 % of the first); ~13 s per point. `x.xanes()` refuses ferricyanide until an acceptance scan has passed this shift.
 
-**During each scan, watch:** AMI `prod` live XANES (epix100_0 ROI / DG2), `subscan` AMI centre against the hutch centre, `core` gas detector / DG2 / SEER. Between scans paste any new AMI constants. Per-run elog line: run, scan type, sample, beam mode, subscan flags, anything odd.
+**During each scan, watch** (all in `mfx_seeded_all.fc`): detector images and max ADU, live XANES (filtered epix100_0 ROI / DG2), subscan window, gas detector / DG2 / SEER. Between scans paste any new AMI constants. Per-run elog line: run, scan type, sample, beam mode, subscan flags, anything odd.
 
 ## 11. When things fail
 
@@ -378,7 +381,7 @@ Read from the code on the branch. "Run" = one free-running DAQ run; every run op
 
 **x.seer_check()** — One 60 s run at 7122 eV on the Kapton flag for the SEER elastic line (judge it on epix100_1 in AMI).
 
-**x.s8_lag_test()** — Asks "BYKIK drops on (ACR)?". One 360 s run at 7130 eV on the IP foil. The lag verdict comes from AMI (`core` lag panel) and ARP.
+**x.s8_lag_test()** — Asks "BYKIK drops on (ACR)?". One 360 s run at 7130 eV on the IP foil. The lag verdict comes from ARP (the combined AMI graph has no lag panel).
 
 **x.s1_check()** — Seeded, lenses as in S3. YAG prompts as in S1, no run; compares DG1/HXX with S1, DG2 with the S3 lenses-in reference, IP with S9. Pass: every wave8 within 0.1 mm. Proposes `trajectory_s1_seeded`.
 
