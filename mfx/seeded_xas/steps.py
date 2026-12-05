@@ -344,7 +344,17 @@ def _xrt_park(s: Session, e_eV: float):
     if s.dev.world is not None:
         s.dev.xrt.park(e_eV, off)
     else:
-        s.dev.xrt.move_feespec_energy(e_eV / 1000.0, crystal_angle_offset=off)
+        # move_feespec_energy uses pcdsdevices .mv(), which does not wait: wait here for all three
+        # axes (E1 run 8, 12-04: th was still moving during the run)
+        x = s.dev.xrt
+        pos = x.get_feespec_positions(e_eV / 1000.0, crystal_angle_offset=off)
+        h = x.hxrsss
+        sts = [h.tth.move(pos['camera_angle'], wait=False), h.camy.move(pos['camera_y'], wait=False),
+               h.th.move(pos['crystal_angle'], wait=False)]
+        for st in sts:
+            st.wait(timeout=120)
+        s.print(f"XRT parked for {e_eV:.1f} eV: th {h.th.position:.4f} (target {pos['crystal_angle']:.4f}), "
+                f"tth {h.tth.position:.4f} (target {pos['camera_angle']:.4f}), camy {h.camy.position:.4f}")
 
 
 def _xrt_parked(s: Session) -> bool:
