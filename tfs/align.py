@@ -1,51 +1,28 @@
 """
-Align TFS lenses on the beam, one lens at a time, with a downstream YAG (DG2).
+Align TFS lenses on the beam with DG2's YAG, one lens at a time. Run it without the prefocus lens in: with it,
+the beam at the TFS can be narrower than the apertures and cast no ring.
 
     from tfs.align import *
     cam = gigE_camera_accessor("MFX:GIGE:DG2:YAG")
-
     combo = tfs.find_best_combo(enable_prefocus=False, avoid_forbidden=True)
     align_lenses(tfs, combo.lenses, cam)
 
-Both align_lens and align_lenses print what they do, lens by lens. method="centroid" uses the centroid
-method for every lens.
+A lens's aperture edge casts a ring on DG2 that moves with the lens, and the lens is centred when its ring is
+centred on the spot, where the beam hits DG2 with all lenses out. The optics gives the ring's size and how far
+it moves per mm of lens (_expected_ring). The lens takes five shots, where it is and 0.2 mm each way in x and
+in y, and the ring is the circle that moves with it through them (_ring_fit): marks on the YAG, the beam's own
+edges and partners' rings don't, and drop out. The lens then moves by how far the ring is from the spot, and
+once more by what a frame shows after that move, as motors land off target. A lens with no ring stays where it
+was and keeps its IN_SET.
 
-Centroid method: an off-center lens bends the beam like a prism, so the beam
-centroid on DG2 moves with the lens. Move the lens until the centroid is back on
-the spot it hits without the lens.
+A lens illegal alone is aligned with partners in, already aligned and at least as wide as it, so that its own
+edge casts its ring (tfs_08 behind tfs_06). Behind a narrower partner it shows no ring of its own: at the hutch
+and in the sim, aligning on the partner's ring instead left it 0.2-0.5 mm off (tfs_06 behind tfs_05). Camera x/y
+are taken to be along motor x/y.
 
-Ring method: the edge of a lens's aperture casts a thin ring on DG2, dark or bright. The
-ring moves with the lens, much more than the centroid does (tfs_06 x: about
-270 px/mm against 4 px/mm). Move the lens until the ring is centered on the
-spot. A lens with no ring (a beam narrower than its aperture), or whose ring does
-not converge, goes back to where it was and its IN_SET is left as it is: the centroid moves
-about 4 px per mm of lens against 10 px of frame-to-frame jitter at the hutch, too little to
-align on.
-Where the ring should be comes from the optics: its size from the lens's aperture, energy and
-distance to DG2, and how far it moves per mm of lens (thin lenses, rays through the aperture's
-edges). The candidates are the circles of that size in the image divided by one with all lenses
-out, which leaves only what the lens changed: a matched filter on its thin dark and bright lines.
-The lens then steps in x and in y; the ring is the candidate that moved as the optics says. Fixed
-marks on the YAG and the beam's own edges don't move with the lens. If none or several did, the
-frame is shown with the candidates numbered and the operator clicks the ring. The spot is
-measured once, from many frames (the centroid jumps 10 px from frame to frame), and every lens is
-centred on it.
-
-A lens illegal alone is aligned with a partner in: its own edge doesn't show behind the
-partner's, but it focuses the light through the partner's aperture, which shrinks the partner's
-ring and moves it with the lens (about L/f of the lens's offset). It is moved until the
-partner's shrunk ring is centred where the partner's ring is without it.
-
-Both assume camera x/y are along motor x/y.
-
-The lens interlock faults when a lens is neither In nor Out, which includes every y move, and when
-the lenses in are an illegal configuration at the beam energy; while faulted it puts attenuator
-blade 11 in. Lenses are aligned with the prefocus lenses out. Before anything moves, align_lenses
-checks each configuration it will use against the interlock's rules and prints the plan: a lens
-that is illegal alone is aligned with the fewest lenses already aligned that make it legal, in at
-their aligned positions, or else with a helper lens from outside the combo, taken out at the end. Before each image the code waits for the interlock to clear and puts the transmission
-and pulse picker back. A lens reads In only within IN_DELTA of IN_SET, so IN_DELTA is 1 mm while
-aligning; at the end it asks before writing the aligned y to IN_SET.
+Every y move faults the lens interlock, which puts attenuator blade 11 in: each image waits for the interlock
+to clear and puts the transmission and pulse picker back. A lens reads In only within IN_DELTA of IN_SET, so
+IN_DELTA is 1 mm while aligning.
 
 Beam block (D75, D78; PP_BLOCK): the pulse picker is closed before every lens or motor move (CLOSED
 within PP_TIMEOUT s, else RuntimeError before the move). _beam_back is the one place that reopens it.
@@ -65,8 +42,7 @@ from pathlib import Path
 
 import numpy as np
 from epics import caget, caput
-from scipy import fft, ndimage
-from skimage.filters import sato
+from scipy import fft, ndimage, optimize, stats
 
 from tfs.transfocator_scan import gigE_camera_accessor
 
@@ -102,56 +78,84 @@ def _centroid(image, threshold=0.1):
     return np.array([(cols * image).sum(), (rows * image).sum()]) / image.sum()
 
 
-def _ridges(image, reference):
+def _edges(image):
     """
-    The thin dark lines and the thin bright lines in image / reference, which leaves what the lens changed:
-    scikit-image's Sato ridge filter, weighted by the square root of the beam (shot noise), less its local
-    median. Returns ({"dark": map, "bright": map}, where the maps are, where the beam is).
+    The gradient (along columns, along rows) of the log of the frame: DG2 shows the beam times what the lenses do
+    to it, and the log makes that a sum, so a lens's edge steps the same in the beam's core and in its tails.
     """
-    ref = ndimage.gaussian_filter(reference.astype(float), 2)
-    lit = ref > 0.2 * ref.max()  # the ratio is noise where the reference is dark
-    ratio = np.where(lit, ndimage.gaussian_filter(image.astype(float), 1) / np.maximum(ref, 1e-9), 1.0)
-    ratio = np.minimum(ratio, np.percentile(ratio[lit], 99.5))
-    inside = ndimage.binary_erosion(lit, iterations=8)  # away from the beam's edge
-    maps = {}
-    for kind in ("dark", "bright"):
-        line = sato(ratio, sigmas=[1, 2, 3], black_ridges=kind == "dark") * np.sqrt(ref)
-        maps[kind] = np.where(inside, line - ndimage.median_filter(line, 15), 0.0)
-    return maps, inside, lit
+    rows, cols = np.gradient(np.log1p(np.clip(image.astype(float), 0, None)))
+    return np.array([cols, rows])
 
 
-def _circles(line, inside, lit, radii, count=3, near=None, within=None):
+def _still(shots):
     """
-    The `count` circles (col, row, radius, score) with a radius in `radii` that run along the most of ridge map
-    `line`, best first: a matched filter, the map convolved with a thin ring of each radius, and the parabola
-    through each peak for its fraction of a pixel. A circle's centre is in the beam, within `within` px of
-    `near` if given, and half of it at least is in the beam. score: its strength over the frame's spread.
+    What does not move with the lens in `shots` [(frame, where the lens is)], three at least, taken with the lens
+    in different places: the median of their _edges, and how much each pixel's edges vary about it (MAD squared),
+    their noise. A ring is at a pixel in one or two of them, so neither holds it.
     """
-    shape = line.shape
+    edges = np.array([_edges(image) for image, _ in shots])
+    static = np.median(edges, axis=0)
+    return static, np.mean((1.4826 * np.median(np.abs(edges - static), axis=0)) ** 2, axis=0)
+
+
+def _threshold(shots, places, chance=0.01):
+    """
+    The score a ring needs. With none there, a shot's score is about normal (0, 1), and the median over `shots`
+    beats z when most of them do: z such that this happens by chance anywhere in `places` (centres times radii
+    searched) with probability `chance`.
+    """
+    most = shots // 2 + 1
+    return optimize.brentq(lambda z: places * stats.binom.sf(most - 1, shots, stats.norm.sf(z)) - chance, 0.0, 40.0)
+
+
+def _ring_fit(shots, radii, gains=None, near=None, within=None, still=None):
+    """
+    The ring [(col, row, radius, score)] that moves with the lens through `shots` [(frame, (x, y) mm of the lens)],
+    where it is in the first; [] if none. A ring is a lit disc's edge, where the light falls going out. Each shot's
+    _edges, less what does not move (`still`; by default _still of the shots, from three on), are summed along each
+    circle against the way out, over their noise, shifted back by the lens's move from the first shot (`gains`:
+    2x2, px per mm of x and y), and the median over the shots taken. The best circle is the ring if it scores over
+    _threshold. Centres are in the frame, within `within` px of `near` if given.
+    """
+    radii = np.asarray(radii, float)
+    width = float(np.min(np.diff(radii))) if len(radii) > 1 else 1.0  # each radius covers its share
+    first = np.asarray(shots[0][1], float)
+    pad = int(np.ceil(radii.max() + width)) + 1  # so that no circle wraps round the frame's edges in the FFT
+    frame = np.pad(np.ones(shots[0][0].shape, bool), pad)
+    shape = frame.shape
     rows, cols = np.indices(shape)
-    distance = np.hypot(rows - shape[0] // 2, cols - shape[1] // 2)
-    lines, area = fft.rfft2(line), fft.rfft2(inside.astype(float))
+    across = [cols - shape[1] // 2, rows - shape[0] // 2]
+    distance = np.hypot(*across)
+    centres = frame if near is None else frame & (np.hypot(cols - pad - near[0], rows - pad - near[1]) <= within)
+    if still is None and len(shots) >= 3:
+        still = _still(shots)
+    static, noise = still if still is not None else (0.0, np.ones(shots[0][0].shape))
+    edges = np.array([np.pad(_edges(image) - static, ((0, 0), (pad, pad), (pad, pad))) for image, _ in shots])
+    noise = fft.rfft2(np.pad(noise, pad))
+    moves = [np.zeros(2) if gains is None else np.asarray(gains) @ (np.asarray(at, float) - first) for _, at in shots]
+    need = _threshold(len(shots), centres.sum() * len(radii))
+    spectra = [[fft.rfft2(edge) for edge in shot] for shot in edges]
     best, best_radius = np.full(shape, -np.inf), np.zeros(shape)
     for radius in radii:
-        ring = fft.rfft2(fft.ifftshift(np.clip(1.5 - np.abs(distance - radius), 0, 1)))
-        total, n = fft.irfft2(lines * ring, shape), fft.irfft2(area * ring, shape)
-        score = np.where(n > 1.5 * np.pi * radius, total / np.maximum(n, 1.0), -np.inf)
+        weight = np.clip(1 - np.abs(distance - radius) / width, 0, 1)
+        spread = np.sqrt(np.clip(fft.irfft2(noise * fft.rfft2(fft.ifftshift(weight ** 2)), shape), 1e-12, None))
+        out = [fft.rfft2(fft.ifftshift(weight * d / np.maximum(distance, 1))) for d in across]  # convolving
+        # with these sums the gradient against the way out from the centre
+        layers = []
+        for (along_cols, along_rows), move in zip(spectra, moves):
+            score = fft.irfft2(along_cols * out[0] + along_rows * out[1], shape) / spread
+            middle = np.median(score[frame])
+            score = (score - middle) / (1.4826 * np.median(np.abs(score[frame] - middle)))
+            layers.append(ndimage.shift(score, (-move[1], -move[0]), order=1))
+        score = np.median(layers, axis=0)
         better = score > best
         best[better], best_radius[better] = score[better], radius
-    best[~lit] = -np.inf
-    if near is not None:
-        best[np.hypot(cols - near[0], rows - near[1]) > within] = -np.inf
-    scores = best[np.isfinite(best)]
-    if not scores.size:
+    best[~centres] = -np.inf
+    row, col = np.unravel_index(np.argmax(best), shape)
+    if best[row, col] <= need:
         return []
-    spread = 1.48 * np.median(np.abs(scores - np.median(scores))) or 1.0
-    rows, cols = np.nonzero(np.isfinite(best) & (best == ndimage.maximum_filter(best, size=max(3, int(min(radii)) // 2))))
-    found = []
-    for i in np.argsort(best[rows, cols])[::-1][:count]:
-        row, col = rows[i], cols[i]
-        found.append((col + _vertex(best[row, col - 1:col + 2]), row + _vertex(best[row - 1:row + 2, col]),
-                      best_radius[row, col], (best[row, col] - np.median(scores)) / spread))
-    return found
+    return [(col - pad + _vertex(best[row, col - 1:col + 2]), row - pad + _vertex(best[row - 1:row + 2, col]),
+             best_radius[row, col], best[row, col])]
 
 
 def _vertex(y):
@@ -160,48 +164,25 @@ def _vertex(y):
     return float(np.clip(0.5 * (y[0] - y[2]) / curve, -0.5, 0.5)) if curve < 0 else 0.0
 
 
-def _circle(cols, rows):
-    """Least-squares circle (col, row, radius) through points: x^2 + y^2 + D x + E y + F = 0."""
-    A = np.column_stack([cols, rows, np.ones_like(cols)])
-    (D, E, F), *_ = np.linalg.lstsq(A, -(cols ** 2 + rows ** 2), rcond=None)
-    col, row = -D / 2, -E / 2
-    return np.array([col, row, np.sqrt(max(col ** 2 + row ** 2 - F, 0.0))])
-
-
-def _candidates(image, reference, radii, count=3, near=None, within=None):
-    """
-    The circles in image / reference that may be a lens's ring, strongest first, as (circle, kind, score):
-    `count` dark ones and `count` bright ones (an edge shows either way), each circle once.
-    """
-    maps, inside, lit = _ridges(image, reference)
-    found = sorted(((np.array(c[:3]), kind, c[3]) for kind in maps
-                    for c in _circles(maps[kind], inside, lit, radii, count, near, within)), key=lambda c: -c[2])
-    kept = []
-    for circle, kind, score in found:
-        if all(np.hypot(*(circle[:2] - other[:2])) > 10 for other, _, _ in kept):
-            kept.append((circle, kind, score))
-    return kept[:count]
-
-
-def _find_ring(image, reference, radii, centre=None, within=80):
-    """
-    The strongest circle (col, row, radius) px in image / reference with a radius in `radii` (low, high) and,
-    given a `centre` (col, row), within `within` px of it; None if there is none. Strongest is not proof:
-    _pick_ring checks that a circle moves with the lens.
-    """
-    found = _candidates(image, reference, np.arange(radii[0], radii[1], 1.0), 1, centre, within)
-    return found[0][0] if found else None
-
-
 # -- where a ring should be: the optics ---------------------------------------------------------
 
 DG2_Z = 397.095  # m, DG2's YAG in tfs z (source at 0): LCLS z 1021.74 m
-DG2_PIXEL = 3.76e-6  # m on the YAG per camera pixel: the size and the motion of the 2026-11-16 rings
+DG2_PIXEL = 4.1e-6  # m on the YAG per camera pixel: 2026-11-20's raw frames, rings moving 242-245 px per mm of
+# lens and 168/166/160 px for tfs_02/04/06 (1.4 mm apertures). The 2026-11-16 frames, rebuilt from a screen
+# recording, come out 9% bigger (3.76 um).
+
+
+# The TFS lenses built as stacks, with their elements' radius [um]: an aperture is its elements' (MFX transfocator
+# and CRL reference, 2026-12-01, where tfs_07's make-up is assumed)
+STACKS = {"tfs_04": 500, "tfs_06": 500, "tfs_07": 500}
 
 
 def _aperture(lens):
-    """A TFS lens's aperture radius [m]: 2 R0 = 63.2 um sqrt(R [um]), Confluence's "Working Transfocator Combinations"."""
-    return 31.6e-6 * np.sqrt(float(lens.radius))
+    """
+    A TFS lens's aperture radius [m]: 2 R0 = 63.2 um sqrt(R [um]) of its elements, Confluence's "Working Transfocator
+    Combinations".
+    """
+    return 31.6e-6 * np.sqrt(float(STACKS.get(getattr(lens, "attr_name", None), lens.radius)))
 
 
 def _ray(lenses, energy, slope, offsets):
@@ -299,6 +280,9 @@ class _Tee(io.StringIO):
     def write(self, text):
         self.out.write(text)
         return super().write(text)
+
+    def flush(self):  # input() flushes its prompt: without this it stays unseen in the buffer
+        self.out.flush()
 
 
 @contextlib.contextmanager
@@ -491,8 +475,9 @@ def _beam_back():
     else:
         deadline = time.monotonic() + 30.0
         while att.done.get() != att.done_value:  # COM:STATUS: the interlock may still be putting blade 11 in
-            if time.monotonic() > deadline:
-                raise TimeoutError("attenuator still moving after 30 s")
+            if time.monotonic() > deadline:  # 2026-11-20: now and then for more than 30 s, cause unknown
+                print("attenuator still moving after 30 s, waiting for it (Ctrl-C stops the alignment)")
+                deadline = time.monotonic() + 30.0
             time.sleep(0.05)
         if caget(BLADE + ":STATE", as_string=True) == "IN":
             att.mv(_SAVED.get("att", caget(att.prefix + ":COM:R_DES")), wait=True)
@@ -523,16 +508,6 @@ def _move(motor, target):
     _block_beam()
     motor.mv(target, wait=True)
     _wait_stopped(motor)
-
-
-def _step_by(motor, distance):
-    """Move by `distance` mm; returns how far it actually moved. Stops if it did not move."""
-    start = _readback(motor)
-    _move(motor, start + distance)
-    moved = _readback(motor) - start
-    if moved == 0:
-        raise RuntimeError(f"{motor.prefix} did not move from {start:.4f}")
-    return moved
 
 
 def _insert(lens):
@@ -628,9 +603,10 @@ def _trips(lenses, energy, prefocus=None):
 def _plan(lenses, energy, prefocus=None, spares=()):
     """
     ([(lens, partners)], helpers): the lenses legal alone first, each aligned alone (no partners), then each
-    of the others with the fewest lenses already aligned that make it legal (partners). If none do, a lens
-    legal alone from `spares` is aligned first to be one (a helper, out at the end). Prints it. Raises before
-    anything moves if a step would fault the interlock, or the lenses with `prefocus` at the end would.
+    of the others with the fewest lenses already aligned, at least as wide as it, legal in with and without it
+    (partners). If none do, a lens legal alone and as wide from `spares` is aligned first to be one (a helper,
+    out at the end). Prints it. Raises before anything moves if a step would fault the interlock, or the lenses
+    with `prefocus` at the end would.
     """
     if _trips([], energy):
         raise RuntimeError(f"all lenses out would fault the interlock: {_trips([], energy)}")
@@ -641,12 +617,15 @@ def _plan(lenses, energy, prefocus=None, spares=()):
     todo = [lens for lens in lenses if lens not in aligned]
     while todo:
         step = next(((lens, partners) for lens in todo for n in range(1, len(aligned) + 1)
-                     for partners in combinations(aligned, n) if not _trips([*partners, lens], energy)), None)
+                     for partners in combinations([p for p in aligned if _aperture(p) >= _aperture(lens)], n)
+                     if not _trips(partners, energy) and not _trips([*partners, lens], energy)), None)
         if step is None:
-            if not spares:
-                raise RuntimeError(f"{todo[0].attr_name} would fault the interlock with any of the lenses legal "
-                                   f"alone in ({_trips([todo[0]], energy)} alone)")
-            helper = spares.pop(0)
+            helper = next((spare for spare in spares if any(_aperture(spare) >= _aperture(lens) for lens in todo)),
+                          None)
+            if helper is None:
+                raise RuntimeError(f"{todo[0].attr_name} would fault the interlock with any of the lenses as wide "
+                                   f"in ({_trips([todo[0]], energy)} alone)")
+            spares.remove(helper)
             plan.append((helper, ()))
             aligned.append(helper)
             helpers.append(helper)
@@ -695,6 +674,9 @@ def _finish(aligned, before, write_in_set):
     """
     for lens, (_, y) in aligned.items():
         print(f"{lens.attr_name}  IN_SET {before[lens][0]:.4f} -> {y:.4f}")
+        if abs(y - before[lens][0]) > _aperture(lens) * 1e3:  # the beam was at its edge or outside at IN_SET
+            print(f"  that is more than {lens.attr_name}'s aperture radius ({_aperture(lens) * 1e3:.2f} mm) "
+                  f"from its IN_SET: check it on camViewer before writing")
     if write_in_set is None:
         write_in_set = input("Write these IN_SETs? [y/n] ").strip().lower().startswith("y")
     if write_in_set:
@@ -711,203 +693,95 @@ def _finish(aligned, before, write_in_set):
             print("to put them at their aligned y without writing IN_SET:\n  " + "\n  ".join(moves))
 
 
-# -- centroid method ----------------------------------------------------------------------------
+# -- the ring ---------------------------------------------------------------------------------
 
 
-def _centroid_steps(motor, axis, camera, spot, step=0.02, iterations=3, max_move=0.2):
+def _pick_ring(lens, camera, step, targets, lenses, energy, frames=10, size=0.1):
     """
-    Move `motor` (camera `axis` 0 for x, 1 for y) until the centroid is on `spot`.
-    Each iteration measures px per mm with a `step` mm move, then moves at most
-    `max_move` mm toward the spot. A correction that leaves the centroid more than
-    1 px further from the spot is undone and the steps stop: near the aperture's
-    edge the centroid can move the wrong way.
+    The ring to align `lens` on: (ring, px it moves per mm of x and of y, a function that finds it in a new frame,
+    where it should go), or Nones if there is none. `targets` ({lens: where its ring should go}). Five shots of `frames` frames: where the lens is, and `step` mm each way in x and y.
+    Behind partners, the lens's own ring is looked for from its aperture's size up to theirs: tfs_08's is the hole
+    in its holder (2026-11-20: 132 px), not its 0.45 mm aperture.
     """
-    for _ in range(iterations):
-        start = _readback(motor)
-        before = _centroid(_fresh_image(camera))[axis]
-        moved = _step_by(motor, step)
-        after = _centroid(_fresh_image(camera))[axis]
-        gain = (after - before) / moved
-        correction = (spot[axis] - before) / gain if gain else 0.0
-        _move(motor, start + np.clip(correction, -max_move, max_move))
-        now = _centroid(_fresh_image(camera))[axis]
-        if abs(spot[axis] - now) > abs(spot[axis] - before) + 1.0:  # 1 px: more than noise
-            _move(motor, start)
-            print(f"{motor.name}: the centroid moved away from the spot, back to {start:.4f}")
-            return
-
-
-def _align_centroid(lens, camera, spot, step=0.02, iterations=3, max_move=0.2, expect=None):
-    """Move `lens` until the centroid is on `spot`, with only that lens in. Distances in mm."""
-    _centroid_steps(lens.x, 0, camera, spot, step, iterations, max_move)
-    _centroid_steps(lens.y, 1, camera, spot, step, iterations, max_move)
-    print(f"{lens.attr_name}: x {_readback(lens.x):.4f}, y {_readback(lens.y):.4f}")
-
-
-# -- ring method --------------------------------------------------------------------------------
-
-
-def _pick_ring(lens, camera, step, reference, targets, lenses, energy, ask=True, frames=10, size=0.1,
-               motion=(0.6, 1.4)):
-    """
-    The ring to align `lens` on: (ring, px it moves per mm of x and of y, a function that finds it in a frame,
-    where it should be), or Nones. It is the aperture ring of one of `targets` ({lens: where its ring should
-    be}) with `lenses` in. The candidates are the circles of the size the optics expects (within `size`), dark
-    or bright. Each motor steps `step` mm and back: the ring is the candidate that moved as the optics says
-    (`motion`: a fraction of that) along the step and little across it. If not exactly one did, the
-    operator picks one on the frame (`ask`), or there is none.
-    """
-    image = _fresh_image(camera, frames)
-    expected = {ring_lens: _expected_ring(ring_lens, lens, lenses, energy) for ring_lens in targets}
-    found = sorted(((*c, ring_lens) for ring_lens, (radius, _) in expected.items() for c in
-                    _candidates(image, reference, np.arange((1 - size) * radius, (1 + size) * radius, 1.0))),
-                   key=lambda c: -c[2])
-    shifts = [[] for _ in found]
+    (ring_lens, target), = targets.items()
+    radius, gain = _expected_ring(ring_lens, lens, lenses, energy)
+    partners = [other for other in lenses if other is not lens]
+    if ring_lens is lens and partners:
+        outer = min(_expected_ring(partner, partner, partners, energy)[0] for partner in partners)
+        radii = np.arange((1 - size) * radius, max(outer, (1 + size) * radius), 2.0)  # partners as wide: outer ~ it
+    else:
+        radii = np.arange((1 - size) * radius, (1 + size) * radius, 2.0)
+    start = [_readback(lens.x), _readback(lens.y)]
+    shots = [(_fresh_image(camera, frames), np.array(start))]
     for axis, motor in enumerate([lens.x, lens.y]):
-        start = _readback(motor)
-        moved = _step_by(motor, step)
-        ridges = _ridges(_fresh_image(camera, frames), reference)
-        _move(motor, start)
-        for (circle, kind, _, ring_lens), shift in zip(found, shifts):
-            distance = abs(expected[ring_lens][1] * moved)
-            after = _same_ring(ridges, kind, circle, circle[:2], 1.6 * distance + 5)
-            d = after[:2] - circle[:2] if after is not None else np.full(2, np.nan)
-            shift.append((d[axis] / moved, motion[0] * distance <= abs(d[axis]) <= motion[1] * distance
-                          and abs(d[1 - axis]) <= 0.25 * distance + 1.5))
-    passed = [i for i, shift in enumerate(shifts) if all(ok for _, ok in shift)]
-    # a circle that touches the ring moves with it, but runs along it only where they touch: much weaker
-    if len(passed) > 1 and found[passed[0]][2] >= 2 * found[passed[1]][2]:
-        passed = passed[:1]
-    print(f"{lens.attr_name}: expect " + "; ".join(f"{ring_lens.attr_name}'s ring, {radius:.0f} px moving {abs(gain):.0f} "
-                                                  f"px/mm" for ring_lens, (radius, gain) in expected.items()))
-    for i, ((circle, kind, score, ring_lens), shift) in enumerate(zip(found, shifts)):
-        print(f"  {i + 1}: ({circle[0]:.1f}, {circle[1]:.1f}) r {circle[2]:.1f} {kind}, {ring_lens.attr_name}'s size, strength "
-              f"{score:.0f}, moves {shift[0][0]:.0f}, {shift[1][0]:.0f} px/mm{'  <- as expected' if i in passed else ''}")
-    choice = passed[0] if len(passed) == 1 else _ask(image, reference, found, passed, lens.attr_name) \
-        if ask and found else None
-    if choice is None:
+        for sign in (1, -1):
+            _move(motor, start[axis] + sign * step)
+            shots.append((_fresh_image(camera, frames), np.array([_readback(lens.x), _readback(lens.y)])))
+        _move(motor, start[axis])
+    gains = np.diag([gain, gain])
+    still = _still(shots)  # what does not move, from these shots alone: later ones gather at the centre
+    found = _ring_fit(shots, radii, gains, still=still)
+    print(f"{lens.attr_name}: expect {ring_lens.attr_name}'s ring, r {radii[0]:.0f} to {radii[-1]:.0f} px, moving "
+          f"{abs(gain):.0f} px/mm")
+    if not found:
         return None, None, None, None
-    circle, kind, _, ring_lens = found[choice]
-    # picked by hand though it did not move as expected: the optics' gain (camera x/y along motor x/y)
-    gains = [g if choice in passed else expected[ring_lens][1] for g, _ in shifts[choice]]
-    last = [circle]
+    col, row, r, score = found[0]
+    print(f"  the ring: ({col:.1f}, {row:.1f}) r {r:.0f}, score {score:.1f}")
+    ring = np.array(found[0][:3])
 
     def find(image):
-        """The ring near where it last was, its size and kind."""
-        ring = _same_ring(_ridges(image, reference), kind, circle, last[0][:2], 0.3 * max(map(abs, gains)) + 10)
-        last[0] = last[0] if ring is None else ring
-        return ring
+        """The ring in `image`, taken where the lens is now, with every shot before it."""
+        shots.insert(0, (image, np.array([_readback(lens.x), _readback(lens.y)])))
+        found = _ring_fit(shots, np.arange(ring[2] - 4, ring[2] + 5, 2.0), gains, still=still)
+        return np.array(found[0][:3]) if found else None
 
-    return circle, gains, find, np.asarray(targets[ring_lens])
-
-
-def _same_ring(ridges, kind, circle, near, within):
-    """The circle of `circle`'s kind and radius (+-2 px) in `ridges` (_ridges) within `within` px of `near`, or None."""
-    found = _circles(ridges[0][kind], *ridges[1:], np.arange(circle[2] - 2, circle[2] + 2.5), 1, near, within)
-    return np.array(found[0][:3]) if found else None
+    return ring, [gain, gain], find, np.asarray(target)
 
 
-def _ask(image, reference, found, passed, name):
+def _ring_steps(lens, camera, spot, ring, gains, find, corrections=2):
     """
-    Show the frame and the frame / the lenses-out one, the candidates numbered (solid: moved as expected).
-    The operator clicks on or inside the ring's circle, or outside them all for none, and confirms in the
-    terminal. Returns its index or None. Without a window, the operator types its number.
+    Move the lens so its ring's centre goes on `spot`: by where the ring is, then again by where a frame shows it
+    after that move (motors land off target), and a last frame for where it ended. Returns that ring, or None if
+    it is lost or a move would take y out of the lens's IN window (the interlock would fault).
     """
-    import matplotlib.pyplot as plt
-
-    print(f"{name}: {len(passed) or 'no'} candidates moved as expected; pick the ring")
-    fig = None
-    try:
-        if plt.get_backend().lower() == "agg":  # no display: ginput would wait for a click forever
-            raise RuntimeError("matplotlib has no window (backend agg)")
-        ref = ndimage.gaussian_filter(reference.astype(float), 2)
-        ratio = np.where(ref > 0.2 * ref.max(), image / np.maximum(ref, 1e-9), np.nan)
-        fig, axes = plt.subplots(1, 2, figsize=(13, 6.5), sharex=True, sharey=True)
-        fig.suptitle(f"{name}: click on or inside its ring's circle, or outside them all for none")
-        drawn = [[] for _ in found]
-        for ax, shown, title in ((axes[0], image, "frame"), (axes[1], ratio, "frame / all lenses out")):
-            ax.imshow(shown, vmin=np.nanpercentile(shown, 1), vmax=np.nanpercentile(shown, 99.5))
-            ax.set_title(title)
-            for i, (circle, *_) in enumerate(found):
-                colour = ["white", "red", "magenta", "orange", "cyan", "lime"][i % 6]
-                drawn[i] += [ax.add_patch(plt.Circle(circle[:2], circle[2], fill=False, color=colour, lw=2,
-                                                     ls="-" if i in passed else "--")),
-                             ax.text(*(circle[:2] + 0.75 * circle[2] * np.array([1, -1])), str(i + 1), color=colour,
-                                     fontsize=16, fontweight="bold")]
-        while True:
-            click = plt.ginput(1, timeout=0)
-            if not click:
-                return None
-            distance = [np.hypot(*(np.array(click[0]) - circle[:2])) for circle, *_ in found]
-            near = [i for i, (circle, *_) in enumerate(found) if distance[i] < circle[2] + 15]
-            chosen = min(near, key=lambda i: abs(distance[i] - found[i][0][2])) if near else None
-            for i, artists in enumerate(drawn):  # the chosen one bold, the others faded
-                for artist in artists:
-                    artist.set_alpha(1 if chosen in (None, i) else 0.3)
-                artists[0].set_linewidth(4 if i == chosen else 2)
-            plt.pause(0.1)
-            circle = found[chosen][0] if near else None
-            question = f"ring {chosen + 1} at ({circle[0]:.0f}, {circle[1]:.0f}) r {circle[2]:.0f}" if near else \
-                "no ring, keep its IN_SET"
-            if input(f"{name}: {question}? [y/n] ").strip().lower().startswith("y"):
-                return chosen
-    except Exception as error:  # noqa: BLE001  no window here: ask in the terminal
-        print(f"no window ({error})")
-        answer = input("its ring's number, or Enter for none: ").strip()
-        return int(answer) - 1 if answer.isdigit() and 0 < int(answer) <= len(found) else None
-    finally:
-        if fig is not None:
-            plt.close(fig)
-
-
-def _ring_steps(lens, camera, spot, ring, gains, iterations=6, max_move=0.2, tolerance_px=1.0, find=None):
-    """
-    Move the lens until the ring is centered on `spot` within `tolerance_px`,
-    each move at most `max_move` mm. Returns the last ring, or None if lost.
-    """
-    if ring is None or None in gains or 0 in gains:
-        return ring
-    for _ in range(iterations):
-        if ring is None:
-            break
-        error = spot - ring[:2]
-        if np.all(np.abs(error) < tolerance_px):
-            break
-        for axis, motor in enumerate([lens.x, lens.y]):
-            _move(motor, _readback(motor) + np.clip(error[axis] / gains[axis], -max_move, max_move))
+    in_set, in_delta = caget(_in_record(lens) + ":IN_SET"), caget(_in_record(lens) + ":IN_DELTA")
+    for _ in range(corrections):
+        x, y = (_readback(motor) + (spot[axis] - ring[axis]) / gains[axis] for axis, motor in enumerate([lens.x, lens.y]))
+        if abs(y - in_set) > in_delta:
+            print(f"{lens.attr_name}: its ring puts y at {y:.4f}, outside IN_SET {in_set:.4f} +/- {in_delta:g}; stopped")
+            return None
+        _move(lens.x, x)
+        _move(lens.y, y)
         ring = find(_fresh_image(camera))
+        if ring is None:
+            return None
     return ring
 
 
-def _align_ring(lens, camera, spot, step=0.05, iterations=6, max_move=0.2, tolerance_px=1.0, accept_px=3.0,
-                expect=None):
+def _align_ring(lens, camera, spot, step=0.2, expect=None):
     """
-    Move `lens` until its ring (_pick_ring, with `expect`) is where it should be: on `spot` for its own ring,
-    where a partner's ring was without it. Distances in mm. Returns True if the ring ends within `accept_px`
-    of there. Otherwise (no ring, or one that does not converge) the lens goes back to where it started and
-    it returns False.
+    Move `lens` so its ring (_pick_ring, with `expect`) is on `spot`. Returns True if it found the ring and kept it to the end. Otherwise (no ring,
+    lost, or a move out of the IN window) the lens goes back to where it started and it returns False.
     """
     start = _readback(lens.x), _readback(lens.y)
     ring, gains, find, spot = _pick_ring(lens, camera, step, **expect)
     if ring is None or 0 in gains:
         print(f"{lens.attr_name}: no ring")
         return False
-    ring = _ring_steps(lens, camera, spot, ring, gains, iterations, max_move, tolerance_px, find)
-    if ring is None or np.any(np.abs(spot - ring[:2]) > accept_px):
+    ring = _ring_steps(lens, camera, spot, ring, gains, find)
+    if ring is None:
         _move(lens.x, start[0])
         _move(lens.y, start[1])
-        print(f"{lens.attr_name}: ring did not converge, back to x {start[0]:.4f}, y {start[1]:.4f}")
+        print(f"{lens.attr_name}: ring lost, back to x {start[0]:.4f}, y {start[1]:.4f}")
         return False
-    print(f"{lens.attr_name}: ring at ({ring[0]:.1f}, {ring[1]:.1f}), x {_readback(lens.x):.4f}, "
-          f"y {_readback(lens.y):.4f}")
+    off = ring[:2] - spot
+    print(f"{lens.attr_name}: ring at ({ring[0]:.1f}, {ring[1]:.1f}), {off[0]:+.1f}, {off[1]:+.1f} px from its target, "
+          f"x {_readback(lens.x):.4f}, y {_readback(lens.y):.4f}")
     return True
 
 
-_METHODS = {"ring": _align_ring, "centroid": _align_centroid}
-
-
-def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None, blade11_restore=False,
-               reason=None, **kwargs):
+def align_lens(tfs, lens, camera, write_in_set=None, dccm_in=None, blade11_restore=False, reason=None,
+               **kwargs):
     """
     Align one TFS lens (e.g. tfs.tfs_06), as align_lenses does, then put the lenses that were in back,
     each at its x and y. Raises before anything moves if the lens alone would fault the interlock:
@@ -918,7 +792,7 @@ def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None
     removed = {other: (_readback(other.x), _readback(other.y))
                for other in tfs.tfs_lenses if other is not lens and not other.removed}
     prefocus = [p for p in tfs.xrt_lenses if p.inserted]
-    align_lenses(tfs, [lens], camera, method, write_in_set, partners=False, dccm_in=dccm_in,
+    align_lenses(tfs, [lens], camera, write_in_set, partners=False, dccm_in=dccm_in,
                  blade11_restore=blade11_restore, reason=reason, _logged=True, **kwargs)
     _DCCM["in"] = dccm_in
     _BLADE11.update(restore=bool(blade11_restore), reason=reason if blade11_restore else None)
@@ -936,21 +810,15 @@ def align_lens(tfs, lens, camera, method="ring", write_in_set=None, dccm_in=None
 # -- a combo ------------------------------------------------------------------------------------
 
 
-def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners=True, ask=True, dccm_in=None,
-                 blade11_restore=False, reason=None, _logged=False, **kwargs):
+def align_lenses(tfs, lenses, camera, write_in_set=None, partners=True, dccm_in=None, blade11_restore=False,
+                 reason=None, _logged=False, **kwargs):
     """
-    Align each TFS lens in `lenses` (a combo's lenses) and leave exactly them in, with the combo's
-    prefocus lens, if any. `method` "ring": each lens's ring (a lens with no usable ring keeps
-    its IN_SET); "centroid": the centroid.
-
-    It prints the plan, checked against the interlock's rules at the beam energy, and stops there if
-    a step would fault it. Then the prefocus lenses and every TFS lens come out, IN_DELTA goes to 1 mm,
-    and each lens is aligned: on the spot with all lenses out, or, for a lens illegal alone, on the
-    spot with its partner in at its aligned position. At the end it shows the aligned y against
-    IN_SET and asks before writing it (`write_in_set` True or False skips the question), and the
-    lenses go in together. It prints where each lens was, so a run stopped halfway can be put back
-    by hand. When it can't tell a lens's ring from the other circles on DG2, it shows them and asks which
-    (`ask` False: that lens keeps its IN_SET). Its frames, motor stops and printout go to a zip in ~.
+    Align each TFS lens in `lenses` (a combo's lenses) and leave exactly them in, with the combo's prefocus lens,
+    if any. It prints the plan, checked against the interlock's rules at the beam energy, and stops there if a
+    step would fault it: a lens illegal alone goes with the fewest lenses already aligned that make it legal, or
+    a helper lens from outside the combo, out at the end. It prints where each lens was, so a run stopped halfway
+    can be put back by hand, and asks before writing the aligned y to IN_SET (`write_in_set` True or False skips
+    the question). Its frames, motor stops and printout go to a zip in ~.
 
     Beam block (D75, D78): the pulse picker is closed before every move. `dccm_in` (None: read
     SP1L0:DCCM:MMS:STATE:GET_RBV each time, 2 = IN; or a bool, or a callable returning one): with the
@@ -968,14 +836,13 @@ def align_lenses(tfs, lenses, camera, method="ring", write_in_set=None, partners
     _BLADE11.update(restore=bool(blade11_restore), reason=reason if blade11_restore else None)
     try:
         with _recording():
-            _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs)
+            _align_lenses(tfs, lenses, camera, write_in_set, partners, **kwargs)
     finally:
         _DCCM["in"] = None
         _BLADE11.update(restore=False, reason=None)
 
 
-def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kwargs):
-    align = _METHODS[method]
+def _align_lenses(tfs, lenses, camera, write_in_set, partners, **kwargs):
     energy = float(tfs.beam_energy.get())
     prefocus = next((lens for lens in lenses if lens in tfs.xrt_lenses), None)
     lenses = [lens for lens in lenses if lens in tfs.tfs_lenses]
@@ -1002,30 +869,12 @@ def _align_lenses(tfs, lenses, camera, method, write_in_set, partners, ask, **kw
         print(f"all lenses out; spot ({spot[0]:.1f}, {spot[1]:.1f}) from {SPOT_FRAMES} frames, for every lens")
         aligned = {}
         for lens, partners in plan:
-            expect = dict(reference=reference, targets={lens: spot}, lenses=[lens], energy=energy, ask=ask)
-            options = {}
+            expect = dict(targets={lens: spot}, lenses=[lens], energy=energy)
             if partners:
                 _together(lambda partner: _put_back({partner: aligned[partner]}), list(partners))
-                # where each partner's ring is without the lens: they were just aligned on the spot
-                image, targets = _fresh_image(camera, SPOT_FRAMES // 5), {}
-                for partner in partners:
-                    radius, _ = _expected_ring(partner, partner, list(partners), energy)
-                    ring = _find_ring(image, reference, (0.9 * radius, 1.1 * radius), spot, within=0.5 * radius)
-                    if ring is not None:
-                        targets[partner] = ring[:2]
-                        print(f"{partner.attr_name}'s ring at ({ring[0]:.1f}, {ring[1]:.1f}) without {lens.attr_name}")
-                if not targets:  # not aligned: its x as it is and its old IN_SET
-                    print(f"{lens.attr_name}: no partner ring to align on")
-                    aligned[lens] = _readback(lens.x), before[lens][0]
-                    _together(_remove, list(partners))
-                    continue
-                # the lens shrinks a partner's ring and moves it about L/f as much as the lens, so a
-                # bigger step and a tighter tolerance than a ring of its own
-                expect.update(targets=targets, lenses=[*partners, lens])
-                if method == "ring":
-                    options = dict(step=0.2, tolerance_px=0.5, accept_px=1.5)
+                expect.update(lenses=[*partners, lens])
             _insert(lens)
-            ok = align(lens, camera, spot, expect=expect, **{**options, **kwargs}) is not False
+            ok = _align_ring(lens, camera, spot, expect=expect, **kwargs)
             aligned[lens] = _readback(lens.x), _readback(lens.y) if ok else before[lens][0]  # not aligned: old IN_SET
             _remove(lens)
             _together(_remove, list(partners))
