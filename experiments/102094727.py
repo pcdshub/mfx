@@ -269,6 +269,8 @@ class User:
             return err
 
     def _shift_active(self):
+        if not calib.TIME_GUARDS:
+            return True                       # PI 12-04: writes are never refused by time of day
         if calib.is_test_id(self.shift_id):
             return False
         return self._explicit_shift or calib.current_shift(time.time(), SHIFTS) == self.shift_id

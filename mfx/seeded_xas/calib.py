@@ -66,6 +66,7 @@ SHIFTS = {
 SEEDING_DEADLINE_H = 6.0                  # D31
 AUTO_BEFORE_H = 2.0                       # current_shift: window from start - 2 h
 AUTO_AFTER_H = 1.0                        # ... to end + 1 h (02 4.1)
+TIME_GUARDS = False                       # PI 12-04: no refusals by time of day (shift window, deadline)
 SET_SHIFT_BEFORE_H = 6.0                  # x.set_shift: start - 6 h (ASSUMED, 5.1)
 SET_SHIFT_AFTER_H = 2.0                   # ... to end + 2 h
 HINT_WITHIN_H = 12.0                      # TEST id: print x.set_shift(...) if a window starts within 12 h
@@ -165,7 +166,7 @@ def set_shift_problems(new_id: str, now=None, shifts=None, scan_running=False,
     a, b = shift_window(new_id, shifts)
     lo = a - _dt.timedelta(hours=SET_SHIFT_BEFORE_H)
     hi = b + _dt.timedelta(hours=SET_SHIFT_AFTER_H)
-    if not (lo <= t <= hi):
+    if TIME_GUARDS and not (lo <= t <= hi):
         soft.append('now %s is outside [%s, %s] of %s' % (
             t.strftime('%m-%d %H:%M'), lo.strftime('%m-%d %H:%M'), hi.strftime('%m-%d %H:%M'), new_id))
     if (current_id and not is_test_id(current_id) and current_id != new_id
@@ -546,7 +547,7 @@ class Settings:
     seed_ctrl: str = 'coupled'         # 'coupled' | 'independent'
     subscan_mode: int = 4              # level 0-4 (D14); 4 while SASE
     remembered_level: int = 0          # level restored by beam_mode('seeded')
-    tput_mon: str = 'HXX'              # key of throughput_monitors
+    tput_mon: str = 'DG1'              # key of throughput_monitors (PI 12-04: HXX target problem)
     i0_mon: str = 'DG2'                # D51
     map_mode: bool = False
     sample: str = 'none'
@@ -1467,7 +1468,7 @@ class Guard:
         if self.rec is None:
             return self
         dl = seeding_deadline(self.rec.shift_id, shifts)
-        if dl is not None and to_local(now) > dl:
+        if TIME_GUARDS and dl is not None and to_local(now) > dl:
             self.unmet.append('seeding deadline %s passed (D31: rest of the shift is SASE production)'
                               % dl.strftime('%H:%M'))
         return self
