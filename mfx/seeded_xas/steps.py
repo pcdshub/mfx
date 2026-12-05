@@ -499,6 +499,8 @@ def _o_first(s: Session, e_real: float) -> float:
     if not d1 and s.last_d1_offsets:
         d1 = s.last_d1_offsets
     o, _src = ss.first_offset(e_real, frozen, d3m, d1)
+    if o is None:
+        o = getattr(s.profile, 'seed_offset_eV', None)     # measured SET1 - DCCM (x.overlap / profile default)
     return 0.0 if o is None else float(o)
 
 

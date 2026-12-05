@@ -139,6 +139,7 @@ class Monitors:
         # MfxDg1BmMon / MfxDg2BmMon) are MFX:DG?:W8:01 (Step 0 section 3)
         'DG1': 'MFX:DG1:W8:01:SUM',
         'DG2': 'MFX:DG2:W8:01:SUM'})
+    seed_offset_eV: float = 1.5                           # SET1 - DCCM of the seeded line (runs 17/18, 12-04); x.overlap() updates it
     throughput_default: str = 'DG1'                       # PI 12-04: HXX:DG1 target problem -> MFX:DG1 wave8
     throughput_fallback: str = 'DG1'                      # ASSUMED (level 1)
     gas_detector_pv: str = 'GDET:FEE1:241:ENRC'

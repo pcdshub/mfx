@@ -725,13 +725,16 @@ class User:
         return self._do('s8_lag_test', steps.s8_lag_test, energy=energy, run_s=run_s, record=record, force=force,
                         reason=reason)
 
-    def overlap(self, half=5.0, step=0.5, read_s=1.0, centre=None, set_peak=True, monitor=None):
+    def overlap(self, half=5.0, step=0.5, read_s=1.0, centre=None, set_peak=True, monitor=None, record=True,
+                update_offset=True):
         """Overlap seeded beam and DCCM: DCCM fixed, SET1 scanned centre +-half (default the present SET1, 0.5 eV
         steps, 1 s CA mean of the throughput monitor / GD each), log-parabola peak; SET1 left at the peak
-        (set_peak=False puts it back). Prints a bar plot and SET1 - DCCM. No DAQ run, no guards. ~25 s."""
+        (set_peak=False puts it back). Prints a bar plot and SET1 - DCCM. One free-running DAQ run (record=False:
+        none), points/overlap_runNNNN.csv; the peak offset becomes seed_offset_eV (start of every subscan). ~25 s."""
         try:
             from mfx.seeded_xas.basic import overlap
-            return overlap(self, half=half, step=step, read_s=read_s, centre=centre, set_peak=set_peak, monitor=monitor)
+            return overlap(self, half=half, step=step, read_s=read_s, centre=centre, set_peak=set_peak, monitor=monitor,
+                           record=record, update_offset=update_offset)
         except Exception as e:
             print(f"FAIL overlap: {type(e).__name__}: {e}")
 
