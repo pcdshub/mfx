@@ -77,7 +77,7 @@ def test_methods_print_fail_not_raise(ns, tmp_path, capsys):
         r = u.set_sample('ferricyanide')
         assert r.passed is None
         out = capsys.readouterr().out
-        assert 'FAIL xanes' in out and 'RP exception not granted' in out and 'FAIL set_sample' in out
+        assert 'FAIL xanes' in out and 'D79' in out and 'FAIL set_sample' in out
         assert 'refuses ferricyanide' in out
         assert dev.world.writes == [] or all(w['kind'] != 'insert' for w in dev.world.writes)
     finally:

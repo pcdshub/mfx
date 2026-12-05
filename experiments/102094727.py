@@ -125,7 +125,7 @@ _PROC = {
   1e-2 before the removal). Back: x.dccm_in() (inserts with that attenuation, att -> 1 at IN, D76), then x.s1_check().""",
     'k_manual': """K by hand (first_use_k failed, D52): ACR sets the K that the method prints; the K-writing method runs
   with force=True, reason='k_manual ...', waits for your 'yes', checks SET2 and AO805, tags the run k_manual.""",
-    'lens_ab': """x.lens_ab(): only after an RP exception for 750 + 02,04,06 (OPEN 3, D28). Not granted: refuses.""",
+    'lens_ab': """x.lens_ab(): withdrawn (D79): no prefocus lens, TFS interlock active. Always refuses.""",
     'xrt': """XRT: E1 parks the arm at 7122.5 eV; it stays parked for every XANES (D44). x.s5_xrt_position() asks before a re-park.""",
     'tfs': """TFS: 12/4 lenses 04,05,06, no prefocus (D28); stage at the S9 waist for a whole scan (D50).
   lens_minder in a second mfx3 session only with tfs.transfocator.PP_BLOCK True (D75): tfs.lens_minder(lenses=(4, 5, 6)).""",
@@ -168,7 +168,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  SEER       x.seer_check() x.seer_save(tag) x.seer_restore(tag)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
  end        x.solvent_blank() x.acceptance(when='end') x.s4_dccm_foil(when='end') x.end_of_shift()
- lens A/B   x.lens_ab()  (only after an RP exception)
+ lens A/B   x.lens_ab()  (withdrawn, D79: no prefocus)
  extra      x.profile_set(field=value)  Tier 1 profile fills on shift (logged)
 AMI constants mirror (default None): x.profile_set(ami_constants_mirror='/sdf/home/m/mfxopr/seeded_xas/ami_constants_current.json')
   (mfxopr must mkdir /sdf/home/m/mfxopr/seeded_xas first; AMI nodes read /sdf/home/m/mfxopr)"""

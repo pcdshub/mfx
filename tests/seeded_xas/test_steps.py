@@ -141,7 +141,19 @@ def test_lens_ab_refuses(tmp_path):
     s = _session(tmp_path)
     with pytest.raises(steps.StepError) as e:
         steps.lens_ab(s)
-    assert 'RP exception not granted' in str(e.value)
+    assert 'D79' in str(e.value)
+
+
+def test_prefocus_in_refuses_s3_and_scans(tmp_path):
+    s = _session(tmp_path)
+    s.dev.world.tfs.prefocus_in = True
+    with pytest.raises(steps.StepError) as e:
+        steps.s3_crl_align(s, (4, 5, 6))
+    assert 'D79' in str(e.value)
+    with pytest.raises(steps.StepError):
+        steps._require_no_prefocus(s, 'xanes')
+    s.dev.world.tfs.prefocus_in = False
+    steps._require_no_prefocus(s, 'xanes')
 
 
 def test_s2_keeps_order(tmp_path):

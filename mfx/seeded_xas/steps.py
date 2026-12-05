@@ -243,8 +243,30 @@ def _plan(s: Session, kind: str, points: List[PointSpec], **kw) -> ScanPlan:
     return ScanPlan(**base)
 
 
+def _prefocus_state(s: Session):
+    """'OUT' / an IN state name / None if unreadable (mfx_prefocus = XFLS MFX:DIA:XFLS)."""
+    try:
+        if s.dev.world is not None:
+            return 'IN' if getattr(s.dev.world.tfs, 'prefocus_in', False) else 'OUT'
+        return str(s.dev.ns('mfx_prefocus').position).upper()
+    except Exception:
+        return None
+
+
+def _require_no_prefocus(s: Session, what: str):
+    """D79: no prefocus lens in December; the TFS interlock stays active (no bypass)."""
+    st = _prefocus_state(s)
+    if st is None:
+        s.print(f"WARNING prefocus state (MFX:DIA:XFLS) unreadable before {what}: D79 requires it OUT; check by eye")
+        return
+    if st != 'OUT':
+        raise StepError(f"prefocus MFX:DIA:XFLS reads {st}: D79 = no prefocus lens, TFS interlock active. "
+                        f"Remove it (mfx_prefocus.remove()) before {what}; force does not override")
+
+
 def _run(s: Session, plan: ScanPlan, step: str):
     """Run a plan; AMI writes deferred during the scan; summary into the record."""
+    _require_no_prefocus(s, step)
     if s.writer is not None:
         s.writer.scan_started()
     try:
@@ -947,6 +969,7 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
         if not reason or not str(reason).strip():
             raise StepError("blade11_restore=True needs reason='<PI ruling>' (D78 departure: T=1.0 only, "
                             "never lower, after each lens move with the DCCM IN)")
+    _require_no_prefocus(s, 's3_crl_align')
     markers = _pp_block_markers(s)
     t_start = s.now()
     if test:
@@ -1087,10 +1110,9 @@ def blade11_watch(s: Session, seconds=15) -> StepResult:
 
 
 def lens_ab(s: Session, energy=LENS_AB_EV, measure_s=60, **kw) -> StepResult:
-    if not RP_EXCEPTION_750:
-        raise StepError("RP exception not granted (RP_EXCEPTION_750 is False, D28, OPEN 3): "
-                        "the 750 um prefocus set is not allowed; force does not override")
-    raise StepError("lens_ab is a 12/6 feature, not in this build")
+    raise StepError("lens_ab withdrawn (D79, 2026-12-04): no prefocus lens in December, the TFS interlock "
+                    "stays active; lens sets come from the no-prefocus plan B (04,05,06; 02,07 from 7200 eV; "
+                    "02,03,05,06 from 7343 eV)")
 
 
 # ---------------------------------------------------------------------------
@@ -1476,6 +1498,7 @@ def s2_dccm_walk(s: Session, energies=S2_ENERGIES_EV, cam='DG2', frames=50, reco
 def s9_focus(s: Session, lenses=(4, 5, 6), z=None, energy=XANES_K_CENTER_EV) -> StepResult:
     p, d = s.profile, s.dev
     _need_in(s, 's9_focus')
+    _require_no_prefocus(s, 's9_focus')
     _require_profile(s, 's9')
     lenses = tuple(int(n) for n in lenses)
     if sorted(_lenses_in(s)) != sorted(lenses):
