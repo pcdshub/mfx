@@ -604,13 +604,15 @@ class User:
                         record=record, force=force, reason=reason)
 
     def s3_crl_align(self, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False, force=False, reason='',
-                     blade11_restore=False):
+                     blade11_restore=False, external=False):
         """S3. blade11_restore=True (with reason='<PI ruling>'): with the DCCM IN, after each lens move the
         attenuator is set to T=1.0 only (never lower) if its readback is < 0.99 (D78 departure; for a TFS PLC
-        that does not take blade 11 out itself; check with x.blade11_watch() in the pink test)."""
+        that does not take blade 11 out itself; check with x.blade11_watch() in the pink test).
+        external=True: Amine Lamouchi / slimbark ran the alignment themselves (their own session); nothing
+        moves here: records the pink test, or (DCCM IN) the lenses-in references for x.s1_check()."""
         return self._do('s3_crl_align', steps.s3_crl_align, lenses=lenses, method=method,
                         write_in_set=write_in_set, test=test, force=force, reason=reason,
-                        blade11_restore=blade11_restore)
+                        blade11_restore=blade11_restore, external=external)
 
     def blade11_watch(self, seconds=15):
         """Read only: blade 11 state and the transmission readback once per second (pink test, after a lens y

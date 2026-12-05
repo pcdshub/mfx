@@ -169,3 +169,18 @@ def test_settings_refuse_unknown(tmp_path):
         steps.set_sample(s, 'fe_foil_ip')
     with pytest.raises(steps.StepError):
         steps.subscan_mode(s, 1, '')
+
+
+def test_s3_external_records_refs_without_motion(tmp_path):
+    dev = Devices.simulated('nominal', dccm='IN', beam='sase', att=1.0, results_home=str(tmp_path / 'home'))
+    s = steps.make_session(dev, 'DRYRUN20261204', tmp_path / 'results', ask=lambda p: 'yes',
+                           printer=lambda *a, **k: None)
+    s.dev.world.tfs.insert_set((4, 5, 6))
+    s.dev.clock.sleep(5.0)                 # sim PLC takes blade 11 out after the lens moves
+    n0 = len(s.dev.world.writes)
+    r = steps.s3_crl_align(s, (4, 5, 6), external=True)
+    assert r.passed
+    assert not [w for w in s.dev.world.writes[n0:] if w.get('kind') in ('motor', 'att')]
+    with pytest.raises(steps.StepError):
+        s.dev.world.tfs.remove_all()
+        steps.s3_crl_align(s, (4, 5, 6), external=True)
