@@ -249,11 +249,11 @@ def test_s4_inflection():
 GRAPH_NAMES = ('core', 'subscan', 'cal', 'prod', 'trouble')
 
 
-def test_generator_writes_five_graphs(tmp_path):
+def test_generator_writes_five_graphs_and_all(tmp_path):
     import make_graphs
     make_graphs.main(['--out', str(tmp_path)])
     files = sorted(os.path.basename(p) for p in glob.glob(str(tmp_path / '*.fc')))
-    assert files == sorted('mfx_seeded_%s.fc' % g for g in GRAPH_NAMES)
+    assert files == sorted('mfx_seeded_%s.fc' % g for g in GRAPH_NAMES + ('all',))
     for p in glob.glob(str(tmp_path / '*.fc')):
         d = json.load(open(p))
         names = {n['name'] for n in d['nodes']}

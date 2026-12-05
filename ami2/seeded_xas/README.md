@@ -17,6 +17,29 @@ in no graph by default (`--jungfrau none`; `--jungfrau jungfrau:raw:calib` adds 
 `rowland_roi` in the constants, or `--rowland-roi r0,r1,c0,c1` / the `rowland_roi` node `PARAMS`).
 Until then the ROI is the full frame `0,704,0,768`.
 
+## One graph for the PI: `graphs/mfx_seeded_all.fc` (graph `all`)
+
+The PI can have only one AMI graph open, so load **`mfx_seeded_all.fc`** (copy in
+`/sdf/home/l/lbgee/fc_files/seeded_1020947/`) and Apply; the five graphs above stay for staff. **Images up
+by default (detector protection):** unfiltered calibrated images of Rowland `epix100_0` and SEER `epix100_1`
+(2x2 binned), Jungfrau 16M (forward scattering; 8x8 binned module mosaic in module order, not the
+geometry), and the XRT Zyla when `--xrt <alias>:raw:image` is given (no Zyla alias in mfx102095027 runs
+229-231). Each image is decimated to <= 1 per `--img-period-s` (1 s) per worker and has a max scalar next to it
+(saturation; ePix: max over every event in that 1 s, Jungfrau: max of the shipped frame only). **Filter
+settings:** before the Rowland ROI sum (HERFD) and the SEER projection/centroid, node `rowland_filt` /
+`seer_filt` sets pixels below `--epix-thr-kev 2.0` x `--epix-adu-per-kev 1.0` to 0 (`--epix-filter thr`,
+default). The epix100 calib frame is already in keV: run 231 shows the single-photon peak at 6.9-7.0 calib
+units on both ePix (noise sigma ~0.25), so 1.0 calib unit/keV. `--epix-filter var` instead masks noisy pixels
+(variance over the first `--epix-n-var` 30 events > `--epix-k-var` 5 x median; sklearn VarianceThreshold
+when importable, else numpy; mask once per run, frames pass unmasked until then); `var+thr` does both, `none`
+neither. On shift, edit the `PARAMS` line of `rowland_filt` / `seer_filt` between runs. **Where to set the
+ROI:** look at the "Rowland epix100_0 filtered image" (2x2 binned: full-res px = 2 x), then put the box in
+`c['rowland_roi']` (constants), or `--rowland-roi r0,r1,c0,c1`, or the `rowland_roi` node `PARAMS` line;
+SEER ROI via `--seer-roi`. Also in `all`: gasdet / HXX:DG1 / DG1 / DG2 / throughput strip charts (1 s means),
+P1 live XANES (filtered Rowland ROI / DG2 vs E_dccm), C11 subscan window + summary and the `subscan_*`
+exports (`<export>:ana:all:data:...`; the hutch-python profile reads `:ana:subscan:` unless repointed), and the
+`constants` node. Not in `all`: A2/A16 status, E1 checks / `acc_checks`, C4/C6/C7, trouble camera.
+
 ## Constants (02 8.8): how they get in
 
 Every graph except `trouble` has a PythonEditor node named **`constants`** (input `eventid`). After each

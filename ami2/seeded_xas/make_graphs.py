@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Generate the five seeded_xas AMI-II graphs (02 8.8 / 03 0.1 names): core, subscan, cal, prod, trouble.
+"""Generate the five seeded_xas AMI-II graphs (02 8.8 / 03 0.1 names): core, subscan, cal, prod, trouble,
+plus `all` (mfx_seeded_all.fc): the one combined graph for the PI (images, filtered ePix path, essentials).
 
     python ami2/seeded_xas/make_graphs.py                 # defaults below -> ami2/seeded_xas/graphs/*.fc
     python ami2/seeded_xas/make_graphs.py --rowland-roi 300,360,0,768 --seer none --xrt xrt_zyla:raw:image
@@ -38,6 +39,9 @@ DEFAULTS = dict(
     jf_roi='18,0,512,0,1024', seer_roi='0,704,0,768', seer_axis=0,
     xrt_roi='0,100000,0,100000', xrt_axis=0, cam_roi='0,100000,0,100000',
     subscan_buffer=3600, f_arch=1.0, constants='',
+    # combined graph `all` (mfx_seeded_all.fc): images + filtered ePix spectroscopy path
+    all_jungfrau='jungfrau:raw:calib', jf_bin=8, img_period_s=1.0,
+    epix_filter='thr', epix_thr_kev=2.0, epix_adu_per_kev=1.0, epix_n_var=30, epix_k_var=5.0, show_filtered=1,
 )
 
 
@@ -319,13 +323,124 @@ def g_trouble(a):
     return f
 
 
-GRAPHS = {'core': g_core, 'subscan': g_subscan, 'cal': g_cal, 'prod': g_prod, 'trouble': g_trouble}
+def add_view(f, src, ttype, key, tag, b, every, a):
+    """Unfiltered calibrated image (binned, decimated) + max ADU (saturation) for one detector."""
+    f.source(src, ttype)
+    n = key + '_view'
+    f.python(n, [('calib', ttype, O(src))], [('img', A2), ('max', FLOAT)],
+             node_text('det_view.py', {'bin': b, 'period_s': a.img_period_s, 'max_every_event': every}),
+             col=1, label='%s image %dx%d binned, <= 1 per %.1f s per worker (unfiltered calib)' % (tag, b, b, a.img_period_s))
+    f.image(tag + ' image', O(n, 'img'), col=4,
+            label='%s calibrated image, %dx%d binned, unfiltered (full-res px = %d x)' % (tag, b, b, b))
+    f.scalar_plot(tag + ' max', [O(n, 'max')], 600, col=4,
+                  label='%s max calib value per %.1f s (%s): saturation' % (
+                      tag, a.img_period_s, 'every event' if every else 'shipped frame only'))
+
+
+def add_filter(f, src, key, tag, a):
+    f.source(src, A2)
+    n = key + '_filt'
+    f.python(n, [('calib', A2, O(src))], [('img', A2)],
+             node_text('epix_filter.py', {'mode': a.epix_filter, 'thr_kev': a.epix_thr_kev,
+                                          'adu_per_kev': a.epix_adu_per_kev, 'n_var': a.epix_n_var,
+                                          'k_var': a.epix_k_var}),
+             col=1, label='%s noise filter (%s, %.2f keV x %.3g units/keV)' % (tag, a.epix_filter, a.epix_thr_kev,
+                                                                           a.epix_adu_per_kev))
+    return O(n, 'img')
+
+
+def g_all(a):
+    """One graph for the PI (one AMI graph open at a time): images first, then the filtered spectroscopy."""
+    f = FC('all')
+    add_constants(f, a)
+    rl = rowland_name(a)
+    # 1. detector-protection images, unfiltered calib
+    if a.rowland_det != 'none':
+        add_view(f, rowland_src(a), A2, 'rowland', 'Rowland %s' % rl, 2, True, a)
+    if a.seer != 'none':
+        add_view(f, a.seer, A2, 'seer', 'SEER %s' % a.seer.split(':')[0], 2, True, a)
+    if a.all_jungfrau != 'none':
+        add_view(f, a.all_jungfrau, A3, 'jf', 'Jungfrau 16M (module mosaic, forward scattering)', a.jf_bin, False, a)
+    if a.xrt != 'none':
+        add_view(f, a.xrt, A2, 'xrt', 'XRT Zyla %s' % a.xrt.split(':')[0], 4, True, a)
+    # 2. filtered ePix100 spectroscopy: Rowland ROI (HERFD) and SEER projection / centroid
+    roi = None
+    if a.rowland_det != 'none':
+        img = add_filter(f, rowland_src(a), 'rowland', 'Rowland %s' % rl, a)
+        f.python('rowland_roi', [('calib', A2, img), ('k', ANY, O('constants'))], [('roi', FLOAT), ('bkg', FLOAT)],
+                 node_text('rowland_roi.py', {'roi': box(a.rowland_roi), 'bkg': box(a.rowland_bkg)}), col=2,
+                 label='Rowland (%s) HERFD-line ROI on the filtered frame (worker)' % rl)
+        roi = O('rowland_roi', 'roi')
+        if a.show_filtered:
+            f.python('rowland_filt_view', [('frame', A2, img)], [('img', A2)],
+                     node_text('cam_thumb.py', {'bin': 2, 'period_s': max(a.img_period_s, 1.0)}), col=2,
+                     label='Rowland (%s) filtered image, 2x2 binned, decimated' % rl)
+            f.image('Rowland %s filtered image' % rl, O('rowland_filt_view', 'img'), col=4,
+                    label='Rowland (%s) after the noise filter, 2x2 binned: place the HERFD ROI here '
+                          '(--rowland-roi / c[rowland_roi] / rowland_roi PARAMS; full-res px = 2 x)' % rl)
+    if a.seer != 'none':
+        img = add_filter(f, a.seer, 'seer', 'SEER', a)
+        f.python('seer_proj', [('img', A2, img)], [('prof', A1), ('cen', FLOAT), ('tot', FLOAT), ('max', FLOAT)],
+                 node_text('cam_proj.py', {'roi': box(a.seer_roi), 'axis': int(a.seer_axis)}), col=2,
+                 label='SEER projection of the filtered frame')
+        f.average1d('seer_proj_avg', O('seer_proj', 'prof'), 120, col=3)
+        f.waveform('SEER line', O('seer_proj_avg'), col=4, label='SEER filtered projection (120-shot mean)')
+        f._add('Average0D', 'seer_cen_avg', 3, {'ctrl': {'N': 120, 'infinite': False}})
+        f.connect('seer_proj', 'cen', 'seer_cen_avg', 'In')
+        f.scalar_plot('SEER centroid', [O('seer_cen_avg')], 900, col=4, label='SEER centroid (px), 120-shot means, filtered')
+    # 3. essential scalars: monitors and throughput (1 s means from the global collector)
+    srcs(f, a, ['gd', 'hxx', 'dg1', 'dg2', 'vern'])
+    f.rolling('mon_buffer', 1200, [O('eventid'), O(a.gd), O(a.hxx), O(a.dg1), O(a.dg2)])
+    f.python('core_stats', [('buf', A1, O('mon_buffer'))],
+             [('gd', FLOAT), ('hxx', FLOAT), ('dg1', FLOAT), ('dg2', FLOAT), ('tput', FLOAT), ('tput10', FLOAT),
+              ('t_last', FLOAT), ('summary', ANY)], node_text('core_stats.py'), col=3, label='monitor 1 s means')
+    f.scalar_plot('gas detector', [O('core_stats', 'gd')], 900, col=4, label='gasdet f11ENRC (mJ), 1 s means')
+    f.scalar_plot('HXX:DG1', [O('core_stats', 'hxx')], 900, col=4, label='HxxDg1BmMon (as recorded), 1 s means')
+    f.scalar_plot('DG1', [O('core_stats', 'dg1')], 900, col=4, label='MfxDg1BmMon (as recorded), 1 s means')
+    f.scalar_plot('DG2', [O('core_stats', 'dg2')], 900, col=4, label='MfxDg2BmMon (as recorded), 1 s means')
+    f.scalar_plot('throughput', [O('core_stats', 'tput')], 900, col=4, label='T = HxxDg1BmMon / gasdet, 1 s means')
+    # live XANES (as in prod)
+    sp, rbv = add_dccm(f, a)
+    if roi is not None:
+        f.python('prod_chain', [('roi', FLOAT, roi), ('gd', FLOAT, O(a.gd)), ('hxx', FLOAT, O(a.hxx)),
+                                ('dg1', FLOAT, O(a.dg1)), ('dg2', FLOAT, O(a.dg2)), ('sp', FLOAT, sp),
+                                ('rbv', FLOAT, rbv), ('k', ANY, O('constants'))],
+                 [('key', FLOAT), ('roi_v', FLOAT), ('dg2_v', FLOAT), ('dg1_v', FLOAT)],
+                 node_text('prod_chain.py'), col=2, label='shot chain (worker)')
+        mvs, counts = f.mean_vs_scan('xanes_bins', O('prod_chain', 'key'),
+                                     [O('prod_chain', 'roi_v'), O('prod_chain', 'dg2_v'), O('prod_chain', 'dg1_v')],
+                                     col=3)
+        f.python('xanes', [('bins', A1, O(mvs, 'Bins')), ('roi', A1, O(mvs, counts[0])),
+                           ('dg2', A1, O(mvs, counts[1])), ('dg1', A1, O(mvs, counts[2])),
+                           ('k', ANY, O('constants_pick'))],
+                 [('e', A1), ('mu', A1), ('mu_alt', A1), ('acc', A1), ('summary', ANY)],
+                 node_text('xanes.py', {'axis': e_axis(a)}), col=3, label='XANES (P1)')
+        f.line_plot('P1 XANES', [(O('xanes', 'e'), O('xanes', 'mu')), (O('xanes', 'e'), O('xanes', 'mu_alt'))],
+                    col=4, label='P1 mu = filtered Rowland (%s) ROI / I0 vs energy (primary I0 trace 1, other trace 2)' % rl)
+    # subscan window view + exports (as in subscan)
+    f.rolling('subscan_buffer', a.subscan_buffer,
+              [O('eventid'), O(a.vern), sp, rbv, O(a.hxx), O(a.dg1), O(a.dg2), O(a.gd)])
+    outs = [('rec_hxx', A1), ('rec_dg1', A1), ('rec_dg2', A1), ('center', FLOAT), ('seq', INT), ('dccm', FLOAT),
+            ('ok', INT), ('diff', A1), ('x', A1), ('t', A1), ('summary', ANY)]
+    f.python('subscan_est', [('buf', A1, O('subscan_buffer')), ('k', ANY, O('constants_pick'))], outs,
+             node_text('subscan_est.py', {'f_arch_hz': a.f_arch}), col=3, label='subscan estimator (C11)')
+    for alias, term in [('subscan_center', 'center'), ('subscan_seq', 'seq'), ('subscan_dccm', 'dccm'),
+                        ('subscan_ok', 'ok'), ('subscan_rec_hxx', 'rec_hxx'), ('subscan_rec_dg1', 'rec_dg1'),
+                        ('subscan_rec_dg2', 'rec_dg2'), ('subscan_diff', 'diff')]:
+        f.pvexport('pv_' + alias, alias, O('subscan_est', term))
+    f.line_plot('C11 window', [(O('subscan_est', 'x'), O('subscan_est', 't'))],
+                label='C11 sub-step T (tput_mon / gasdet) vs detuning (request - %s, eV)' % e_axis(a))
+    f.objview('C11 summary', O('subscan_est', 'summary'), label='C11 subscan record, AMI - hutch centre')
+    return f
+
+
+GRAPHS = {'core': g_core, 'subscan': g_subscan, 'cal': g_cal, 'prod': g_prod, 'trouble': g_trouble, 'all': g_all}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for k, v in DEFAULTS.items():
-        ch = {'dccm_energy': ('th1', 'sp')}.get(k)
+        ch = {'dccm_energy': ('th1', 'sp'), 'epix_filter': ('thr', 'var', 'var+thr', 'none')}.get(k)
         ap.add_argument('--' + k.replace('_', '-'), dest=k, default=v, type=type(v) if v != '' else str, choices=ch)
     ap.add_argument('--out', default=os.path.join(HERE, 'graphs'))
     ap.add_argument('--only', default='', help='comma list of graph names')
