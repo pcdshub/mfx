@@ -49,7 +49,7 @@ class XrtTracker:
 
 
 def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.0, dccm=None,
-                track=None, e_ref=None):
+                track=None, e_ref=None, seed_follow=True):
     """dccm: None follows the DCCM state; True/False forces moving / not moving the DCCM.
     track: None/False = XRT parked (no tracking); 'th' = crystal angle follows the energy; 'all' = crystal,
     camera angle and camera Y follow. Relative to where the XRT is now, which must be set for e_ref
@@ -64,8 +64,12 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
         off = float(acc['value']) if acc else 0.0
     except Exception:
         off = 0.0
+    so = float(getattr(x.profile, 'seed_offset_eV', 0.0) or 0.0) if (move_dccm and seed_follow) else (
+        float(seed_follow) if (move_dccm and not isinstance(seed_follow, bool)) else 0.0)
     vr = VernierRequest(d, d.clock)
     set1_0 = vr.get()
+    if move_dccm:
+        print(f"  DCCM at E - {off:.2f} (DCCM offset), SET1 at DCCM + {so:+.2f} (seed offset), no subscan")
     print(f"basic XANES: {len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, {dwell:g} s; DCCM {st}"
           + (f" (DCCM moves, offset {off:+.2f} eV)" if move_dccm else " (SET1 only)")
           + f"; sample {x.settings.sample}; beam {x.settings.beam_mode}; SET1 now {set1_0}")
@@ -80,12 +84,13 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     rows, run, status = [], None, 'failed'
     try:
         run = daq.begin(record)
-        vr.write(grid[0] - approach_eV, settle_s=0.0)
+        vr.write((grid[0] - off + so if move_dccm else grid[0]) - approach_eV, settle_s=0.0)
         for i, e in enumerate(grid):
             m = d.move_dccm(e - off) if move_dccm else {}
+            e_set1 = (e - off + so) if move_dccm else e
             th = trk.goto(e) if trk else ''
 
-            w = vr.write(e, settle_s=settle)
+            w = vr.write(e_set1, settle_s=settle)
             t0 = time.time()
             time.sleep(dwell)
             t1 = time.time()
