@@ -534,6 +534,24 @@ class User:
         except Exception as e:
             print(f"FAIL cal_accept {name}: {e}")
 
+    def set_dccm_offset(self, offset_eV=0.61, sigma_eV=0.7, run=21, reason='IP Fe foil PFY first inflection = 7111.2 eV'):
+        """Set the DCCM offset (E_true = DCCM readback + offset) from a measurement outside S4, e.g. the IP foil
+        (12-04: run 21, inflection 7110.59 on the DCCM axis -> +0.61 eV). Proposes and accepts 'dccm_offset' for this
+        shift (logged with its source); scans then use it for the energy axis and DCCM setpoints."""
+        try:
+            from mfx.seeded_xas import steps as _st
+            s = self._session()
+            _st._propose(s, 'dccm_offset', float(offset_eV), 'eV', sigma=float(sigma_eV),
+                         method=dict(kind='ip_foil_pfy_inflection', reference_eV=7111.2, note=reason),
+                         runs=[int(run)] if run is not None else [], offset_eV=float(offset_eV),
+                         inflection_dccm_eV=7111.2 - float(offset_eV), normalization_option='ip_foil_pfy')
+            r = self.rec.accept('dccm_offset', source='live', by=getpass.getuser(), force=True, reason=reason)
+            self._post(f"DCCM offset set to {offset_eV:+.2f} +- {sigma_eV:.2f} eV from {reason} (run {run})",
+                       tag='dccm_offset')
+            return r
+        except Exception as e:
+            print(f"FAIL set_dccm_offset: {type(e).__name__}: {e}")
+
     def log(self, note):
         """Write a note to the record and the eLog. Parsed forms: 'DARK <detector> run <n>', 'LAG <monitor> <lag> run <n>'."""
         try:
