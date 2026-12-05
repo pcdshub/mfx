@@ -309,6 +309,27 @@ DCCM_MIN_TIMEOUT_S = 30.0
 DCCM_TIMEOUT_S_PER_EV = 1.0
 
 
+
+def post_elog(msg, tags=None, run=None, ns=None):
+    """Post to the experiment eLog via hutch-python's elog object (namespace 'elog', else mfx.db.elog,
+    as experiments/102095027.py does). Raises on failure."""
+    elog = None
+    if ns is not None:
+        try:
+            elog = ns('elog')
+        except Exception:
+            elog = None
+    if elog is None:
+        try:
+            from IPython import get_ipython
+            ip = get_ipython()
+            elog = ip.user_ns.get('elog') if ip is not None else None
+        except Exception:
+            elog = None
+    if elog is None:
+        from mfx.db import elog          # noqa: F811 (hutch-python session module)
+    elog.post(msg=msg, tags=tags, run=run)
+
 class Devices:
     """
     One container for every device the series uses; build with
@@ -419,19 +440,24 @@ class Devices:
         rec.update(extra)
         self.writes.append(rec)
 
-    def post(self, msg: str, tag: Optional[str] = None, run=None) -> None:
-        """Print and post to the eLog (tag 'seeded_xas' + step tag). Never raises."""
-        print(msg)
+    def post(self, msg: str, tag: Optional[str] = None, run=None, quiet: bool = False) -> Optional[str]:
+        """Print and post to the eLog (tag 'seeded_xas' + step tag). Never raises.
+        Returns None when posted, else the failure reason (also printed)."""
+        if not quiet:
+            print(msg)
         tags = self.profile.elog_tag if not tag else (
             tag if tag.startswith(self.profile.elog_tag) else f"{self.profile.elog_tag},{tag}")
         try:
             if self.world is not None:
                 self.world.elog.post(msg, tags=tags, run=run)
             else:
-                elog = self.ns('elog')
-                elog.post(msg=msg, tags=tags, run=run)
+                post_elog(msg, tags=tags, run=run, ns=self.ns)
+            return None
         except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            print(f"WARNING eLog post failed ({err}); the note is in the calibration record only")
             logger.warning(f"elog post failed: {e!r}")
+            return err
 
     def alert(self, msg: str, tag: Optional[str] = None, run=None) -> None:
         bar = '!' * 72

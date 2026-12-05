@@ -251,11 +251,21 @@ class User:
             print(f"WARNING hutch json: {e!r}")
         self.writer.request('User()')
 
-    def _post(self, msg, tag=None, run=None):
+    def _post(self, msg, tag=None, run=None, quiet=False):
+        """eLog post; returns None when posted, else the reason. Works before live devices are built."""
         if self._dev is not None:
-            self._dev.post(msg, tag=tag, run=run)
-        else:
+            return self._dev.post(msg, tag=tag, run=run, quiet=quiet)
+        if not quiet:
             print(msg)
+        try:
+            from mfx.seeded_xas.devices import post_elog
+            tags = self.profile.elog_tag if not tag else f"{self.profile.elog_tag},{tag}"
+            post_elog(msg, tags=tags, run=run)
+            return None
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            print(f"WARNING eLog post failed ({err}); the note is in the calibration record only")
+            return err
 
     def _shift_active(self):
         if calib.is_test_id(self.shift_id):
@@ -517,10 +527,14 @@ class User:
                     run = self._dev.get_run()
                 except Exception:
                     run = None
-            self.rec.log_note(note, run=run)
-            self._post(note, tag='note', run=run)
+            ev = self.rec.log_note(note, run=run)
+            err = self._post(note, tag='note', run=run, quiet=True)
+            kind = (ev or {}).get('type', 'note') if isinstance(ev, dict) else 'note'
+            print(f"DONE log ({kind}{', run %s' % run if run is not None else ''}): {note!r} -> record "
+                  f"{self.rec.latest_path}; eLog "
+                  + ("posted (tag seeded_xas,note)" if err is None else f"NOT posted: {err}"))
         except Exception as e:
-            print(f"FAIL log: {e}")
+            print(f"FAIL log: {type(e).__name__}: {e}")
 
     def profile_set(self, **fields):
         """Tier 1 profile fills on shift (e.g. xrt_fe_foil_position=...); logged; the session restarts its engine."""
