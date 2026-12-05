@@ -4,7 +4,7 @@ mfx.seeded_xas: seeded DCCM Fe K-edge XAS series (experiment mfx102094727).
 Shared logic behind experiments/102094727.py (D38): hutch profile, devices
 (live or simulated), energy requests with the write interlock, the subscan,
 the scan engine with its points record, live fits, the calibration record and
-the AMI constants file. Module map and signatures: INTERFACES.md next to this
+the AMI constants file. Module map and signatures: /sdf/home/l/lbgee/seeded_2026/mfx102094727_files/docs/INTERFACES.md (outside the repo)
 file.
 
 Importing the package (or any of profile, sim, subscan, fits, scan, requests,
