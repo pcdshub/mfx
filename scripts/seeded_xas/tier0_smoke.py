@@ -314,9 +314,9 @@ def check_experiment(rep, exp_file, user_kwargs, run_dry, log_path, verbose):
         rep.add('experiment', "'k_request' in x.xanes signature (D52)", FAIL, f'{type(e).__name__}: {e}')
     try:
         d = inspect.signature(x.e1_pink_foil).parameters['att'].default
-        rep.add('experiment', 'x.e1_pink_foil att default 1 (D71)', PASS if d == 1 else FAIL, d)
+        rep.add('experiment', 'x.e1_pink_foil att default None (leave attenuator as set)', PASS if d is None else FAIL, d)
     except Exception as e:
-        rep.add('experiment', 'x.e1_pink_foil att default 1 (D71)', FAIL, f'{type(e).__name__}: {e}')
+        rep.add('experiment', 'x.e1_pink_foil att default None', FAIL, f'{type(e).__name__}: {e}')
     src = open(exp_file).read()
     bad = [s for s in ('track_tchk_results.json', 'Ge(660)', 'ge660') if s in src]
     rep.add('experiment', 'no ~/track_tchk_results.json, no Ge(660)', PASS if not bad else FAIL, bad or 'clean')

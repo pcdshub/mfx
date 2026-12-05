@@ -796,7 +796,7 @@ def first_use_seed(s: Session, delta_eV=1.0, follow_s=1.0) -> StepResult:
 # 5.4 phase P (pink)
 
 
-def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=1, record=True) -> StepResult:
+def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=None, record=True) -> StepResult:
     d, p = s.dev, s.profile
     st = d.dccm_state()
     if st != 'OUT':
@@ -812,9 +812,10 @@ def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=1, record=True) -> 
     if not _xrt_parked(s):
         _xrt_park(s, p.xrt_park_eV)
     arm0 = _xrt_rbv(s)
-    # pink beam: E1 att= (default 1, D71); the only E1 attenuator write, DCCM OUT
+    # pink beam: default att=None leaves the MFX attenuator as the operator set it (safety, 12-04:
+    # T=1 would send full pink downstream); att=<T> writes it (DCCM OUT only)
     T = d.att_T()
-    if not (_fin(T) and abs(T - float(att)) <= 0.01 * max(float(att), 1e-6)):
+    if att is not None and not (_fin(T) and abs(T - float(att)) <= 0.01 * max(float(att), 1e-6)):
         d.set_att(float(att))
     pos = {'out': p.xrt_foil_out_position, 'in': p.xrt_fe_foil_position}
     zmax = []

@@ -567,7 +567,7 @@ class User:
         return self._do('set_sample', steps.set_sample, name)
 
     # ---- 5.4 phase P --------------------------------------------------------
-    def e1_pink_foil(self, k=None, state_s=E1_STATE_S, att=1, record=True):
+    def e1_pink_foil(self, k=None, state_s=E1_STATE_S, att=None, record=True):
         return self._do('e1_pink_foil', steps.e1_pink_foil, k=k, state_s=state_s, att=att, record=record)
 
     def rowland_align(self, run_length=60, energy=7130.0, record=True, force=False, reason=''):
