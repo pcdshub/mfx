@@ -62,6 +62,7 @@ S3_T_FLAG = 0.10
 SEER_CHECK_S = 60.0
 SUBSCAN_WIDE_HALF_EV = 8.0
 RP_EXCEPTION_750, LENS_AB_EV = False, 7120.0
+KEEP_K = True   # PI 12-04: the operator controls K; scans never write SET2 (k_request= still explicit)
 S2_ENERGIES_EV = (7085.0, 7160.0, 7122.0)
 S5_ENERGIES_EV = (7085.0, 7104.0, 7122.5, 7141.0, 7160.0)
 
@@ -207,7 +208,7 @@ def k_window(s: Session, k_request: Optional[float] = None) -> KWindow:
     off, _ = dccm_offset(s)
     kd, k_acc = k_offset_dccm(s)
     k_real = kd + off
-    cur = _f(s.dev.get(s.profile.k_pv)) if k_request is None and not k_acc else None
+    cur = _f(s.dev.get(s.profile.k_pv)) if k_request is None and (KEEP_K or not k_acc) else None
     if cur is not None and _fin(cur):
         # no K offset accepted this shift (S7 not run / forced): keep the K that ACR set, never move K on a guess
         k, c = float(cur), float(cur) + k_real
@@ -215,7 +216,7 @@ def k_window(s: Session, k_request: Optional[float] = None) -> KWindow:
             s.engine.kreq.reached_from_below = k        # K is where ACR put it: no approach move either
         except Exception:
             pass
-        s.print(f"NOTE k_offset not accepted: K stays at SET2 {cur:.1f} eV (no SET2 write)")
+        s.print(f"NOTE K stays at SET2 {cur:.1f} eV (operator controls K; no SET2 write)")
     elif k_request is None:
         k, c = sc.place_k(k_real)
     else:
@@ -1197,6 +1198,14 @@ def s7_k_offset(s: Session, ks=None, half=S7_HALF_EV, step=S7_STEP_EV, read_s=S7
     unmet = _guard_check(s, g, force, reason)
     if vernier_gain:
         s.print("NOTE vernier-gain check not in this build: vernier_gain = 1.0, not measured")
+    if ks is None and KEEP_K:
+        cur = _f(d.get(p.k_pv))
+        if _fin(cur):
+            ks = [float(cur)]
+            try:
+                s.engine.kreq.reached_from_below = float(cur)
+            except Exception:
+                pass
     if ks is None:
         lst = np.asarray(ut.acr_list(), float)
         ks = [float(lst[int(np.argmin(np.abs(lst - (XANES_K_CENTER_EV - PRIOR_K_OFFSET_EV))))])]
