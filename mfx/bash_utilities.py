@@ -315,7 +315,8 @@ class BashUtilities:
             run_number: Optional[int] = None,
             onshift: bool = False,
             daq_num: int = 2,
-            det: str = 'all'):
+            det: str = 'all',
+            sdfdir: Optional[str] = None):
         """
         Process pedestal data to generate calibration constants.
 
@@ -338,6 +339,8 @@ class BashUtilities:
         det : str, optional
             Detector to process: 'all', 'epix', 'rayonix' (default: 'all')
             Currently only 'all' supported
+        sdfdir : str, optional
+            Directory for SDF files (default: None)
 
         Returns
         -------
@@ -457,7 +460,10 @@ class BashUtilities:
             base_cmd = f"{script} -q milano -r {run_number} -u {username}"
         else:  # daq_num == 2
             script = "/reg/g/pcds/engineering_tools/mfx/scripts/makepeds"
-            base_cmd = f"{script} -q milano -r {run_number} -u {username}"
+            if sdfdir:
+                base_cmd = f"{script} -q milano -r {run_number} -u {username} --sdfdir {sdfdir}"
+            else:
+                base_cmd = f"{script} -q milano -r {run_number} -u {username}"
 
         # Add reservation if requested
         if onshift:
