@@ -796,7 +796,7 @@ def first_use_seed(s: Session, delta_eV=1.0, follow_s=1.0) -> StepResult:
 # 5.4 phase P (pink)
 
 
-def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=1, record=True) -> StepResult:
+def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=None, record=True) -> StepResult:
     d, p = s.dev, s.profile
     st = d.dccm_state()
     if st != 'OUT':
@@ -812,9 +812,10 @@ def e1_pink_foil(s: Session, k=None, state_s=E1_STATE_S, att=1, record=True) -> 
     if not _xrt_parked(s):
         _xrt_park(s, p.xrt_park_eV)
     arm0 = _xrt_rbv(s)
-    # pink beam: E1 att= (default 1, D71); the only E1 attenuator write, DCCM OUT
+    # pink beam: default att=None leaves the MFX attenuator as the operator set it (safety, 12-04:
+    # T=1 would send full pink downstream); att=<T> writes it (DCCM OUT only)
     T = d.att_T()
-    if not (_fin(T) and abs(T - float(att)) <= 0.01 * max(float(att), 1e-6)):
+    if att is not None and not (_fin(T) and abs(T - float(att)) <= 0.01 * max(float(att), 1e-6)):
         d.set_att(float(att))
     pos = {'out': p.xrt_foil_out_position, 'in': p.xrt_fe_foil_position}
     zmax = []
@@ -958,10 +959,12 @@ def _sig_params(fn) -> set:
 
 
 def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None, test=False,
-                 force=False, reason='', blade11_restore=False) -> StepResult:
+                 force=False, reason='', blade11_restore=False, external=False) -> StepResult:
     d, p = s.dev, s.profile
     st = d.dccm_state()
     lenses = tuple(int(n) for n in lenses)
+    if external:
+        return _s3_external(s, lenses, test, st)
     if blade11_restore:
         if test:
             raise StepError("blade11_restore applies to the alignment of record (DCCM IN); the pink test "
@@ -1066,6 +1069,46 @@ def s3_crl_align(s: Session, lenses=(4, 5, 6), method='ring', write_in_set=None,
         txt += "; att_moved: the attenuator request dropped during the alignment (D70 breach): att(1), rerun"
     return _done(s, 's3', passed, txt, values=dict(t_meas=tm, att_moved=att_moved, unmet=unmet),
                  flags=['t_meas'] if flag else [])
+
+
+def _s3_external(s: Session, lenses, test, st) -> StepResult:
+    """S3 run by Amine Lamouchi / slimbark with their own alignment code (outside this session):
+    no lens or attenuator motion here. Pink test: one event. DCCM IN: record the lenses-in
+    references (DG2 YAG, wave8) for x.s1_check() and propose 'lenses' (D59, D69)."""
+    d, p = s.dev, s.profile
+    _require_no_prefocus(s, 's3_crl_align')
+    T = d.att_T()
+    if test:
+        if st != 'OUT':
+            raise StepError(f"pink CRL test needs the DCCM OUT (reads {st})")
+        s.rec.event('crl_align_test', lens_set=list(lenses), method='external', dccm_state='OUT',
+                    att_mfx=T, lenses_in_after=_lenses_in(s))
+        return _done(s, 's3_pink_test', None, f"S3 pink test by external code recorded (D77, record only); "
+                     f"att {T}; lenses now in: {_lenses_in(s)} (should be none)")
+    if st != 'IN':
+        raise StepError(f"S3 of record needs the DCCM IN (reads {st})")
+    if sorted(_lenses_in(s)) != sorted(lenses):
+        raise StepError(f"inserted lenses {_lenses_in(s)} differ from {lenses}: finish the external alignment "
+                        f"with exactly these lenses in, then rerun x.s3_crl_align({lenses}, external=True)")
+    if not _yes(s, f"external alignment of lenses {lenses} finished, DG2 YAG in (exposure/gain, no attenuator)?"):
+        raise StepError("not confirmed")
+    yag = _grab(s, 'DG2', 50)
+    _enter(s, "Take the DG2 YAG out (lenses-in reference wave8 next).")
+    w8 = _wave8_mean(s, 10.0, 20)
+    t_in = _ratio_dg2_dg1(s, 10.0)
+    ref = dict(dg2_yag_px=[yag['cx'], yag['cy']], wave8_xy_mm=w8, e_real_eV=XANES_K_CENTER_EV,
+               lens_set=list(lenses))
+    att_low = _fin(T) and T < p.att_mfx_open_min
+    _propose(s, 'lenses', ','.join(f"{n:02d}" for n in lenses), '-',
+             sigma_reason='external alignment (Amine Lamouchi / slimbark code); references recorded here',
+             method=dict(kind='external', method='external'), runs=[], lens_set=list(lenses),
+             t_meas=None, t_model=p.tfs_model_t, ref_lenses_in=ref, align_zip=None, align_zip_sha256=None,
+             att_moved=bool(att_low), blade11_in_count=None, forced=False, dg2_dg1_lenses_in=t_in)
+    txt = (f"lenses {lenses} aligned externally; references recorded (DG2 YAG {yag['cx']}, {yag['cy']} px); "
+           f"att {T}")
+    if att_low:
+        txt += "; attenuator readback < 1 with the DCCM IN (D70): set it back to 1 before any measurement"
+    return _done(s, 's3', not att_low, txt, values=dict(att=T, dg2_dg1=t_in))
 
 
 def _blade11_state(s: Session):

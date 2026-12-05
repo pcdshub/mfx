@@ -309,6 +309,54 @@ DCCM_MIN_TIMEOUT_S = 30.0
 DCCM_TIMEOUT_S_PER_EV = 1.0
 
 
+
+def tag_list(tags) -> list:
+    """'seeded_xas,note' or ['a', 'b'] -> ['seeded_xas', 'note'] (the eLog API takes a list of tags)."""
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = tags.split(',')
+    return [t.strip() for t in tags if t and t.strip()]
+
+
+def post_elog(msg, tags=None, run=None, ns=None):
+    """Post to the experiment eLog via hutch-python's elog object (namespace 'elog', else mfx.db.elog,
+    as experiments/102095027.py does). Raises on failure."""
+    elog = None
+    if ns is not None:
+        try:
+            elog = ns('elog')
+        except Exception:
+            elog = None
+    if elog is None:
+        try:
+            from IPython import get_ipython
+            ip = get_ipython()
+            elog = ip.user_ns.get('elog') if ip is not None else None
+        except Exception:
+            elog = None
+    if elog is None:
+        from mfx.db import elog          # noqa: F811 (hutch-python session module)
+    _check_elog_experiment(elog)
+    elog.post(msg=msg, tags=tag_list(tags), run=run)
+
+
+_ELOG_WARNED = set()
+
+
+def _check_elog_experiment(elog, expected='mfx102094727'):
+    """HutchELog picks the MFX experiment that was active in the eLog when hutch-python started and
+    never re-checks. Warn (once per logbook) when that is not this experiment."""
+    try:
+        book = str((getattr(elog, 'logbooks', {}) or {}).get('experiment'))
+    except Exception:
+        return
+    if expected not in book and book not in _ELOG_WARNED:
+        _ELOG_WARNED.add(book)
+        print(f"WARNING eLog posts go to logbook {book!r}, not {expected}: hutch-python picked the experiment "
+              f"active when mfx3 started. Make {expected} active in the eLog, then restart mfx3 (or "
+              f"elog = elog.__class__('MFX')).")
+
 class Devices:
     """
     One container for every device the series uses; build with
@@ -419,19 +467,24 @@ class Devices:
         rec.update(extra)
         self.writes.append(rec)
 
-    def post(self, msg: str, tag: Optional[str] = None, run=None) -> None:
-        """Print and post to the eLog (tag 'seeded_xas' + step tag). Never raises."""
-        print(msg)
+    def post(self, msg: str, tag: Optional[str] = None, run=None, quiet: bool = False) -> Optional[str]:
+        """Print and post to the eLog (tag 'seeded_xas' + step tag). Never raises.
+        Returns None when posted, else the failure reason (also printed)."""
+        if not quiet:
+            print(msg)
         tags = self.profile.elog_tag if not tag else (
             tag if tag.startswith(self.profile.elog_tag) else f"{self.profile.elog_tag},{tag}")
         try:
             if self.world is not None:
                 self.world.elog.post(msg, tags=tags, run=run)
             else:
-                elog = self.ns('elog')
-                elog.post(msg=msg, tags=tags, run=run)
+                post_elog(msg, tags=tag_list(tags), run=run, ns=self.ns)
+            return None
         except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            print(f"WARNING eLog post failed ({err}); the note is in the calibration record only")
             logger.warning(f"elog post failed: {e!r}")
+            return err
 
     def alert(self, msg: str, tag: Optional[str] = None, run=None) -> None:
         bar = '!' * 72

@@ -251,11 +251,21 @@ class User:
             print(f"WARNING hutch json: {e!r}")
         self.writer.request('User()')
 
-    def _post(self, msg, tag=None, run=None):
+    def _post(self, msg, tag=None, run=None, quiet=False):
+        """eLog post; returns None when posted, else the reason. Works before live devices are built."""
         if self._dev is not None:
-            self._dev.post(msg, tag=tag, run=run)
-        else:
+            return self._dev.post(msg, tag=tag, run=run, quiet=quiet)
+        if not quiet:
             print(msg)
+        try:
+            from mfx.seeded_xas.devices import post_elog
+            tags = self.profile.elog_tag if not tag else f"{self.profile.elog_tag},{tag}"
+            post_elog(msg, tags=tags, run=run)
+            return None
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            print(f"WARNING eLog post failed ({err}); the note is in the calibration record only")
+            return err
 
     def _shift_active(self):
         if calib.is_test_id(self.shift_id):
@@ -337,21 +347,29 @@ class User:
 
     # ---- 5.1 overview -------------------------------------------------------
     def help(self):
+        """Print the method list in shift order."""
         print(_HELP)
 
     def procedure(self, block=None):
+        """Print the short step list for a block: 'P', 'first_use', 'S', 'W', 'D', 'end', 'sase', 'ladder',
+        'pink', 'k_manual', 'seer'. No argument lists the blocks."""
         if block not in _PROC:
             print("blocks: " + ', '.join(repr(b) for b in _PROC))
             return
         print(_PROC[block])
 
     def checklist_pre(self):
+        """Print the pre-shift checklist."""
         print(_CHECK_PRE)
 
     def checklist_post(self):
+        """Print the post-shift checklist."""
         print(_CHECK_POST)
 
     def status(self):
+        """Read-only overview: shift id, seeding deadline, results folder, settings, steps, accepted and pending
+        constants, write locks, and live PVs (SET1/SET2/AO805, DCCM, XRT, TFS, attenuator, pulse picker, monitors).
+        Writes nothing."""
         def show(label, fn):
             try:
                 print(f"  {label:28s} {fn()}")
@@ -449,6 +467,7 @@ class User:
         show('environment', env)
 
     def set_shift(self, shift_id, force=False, reason=''):
+        """Set the shift id explicitly (e.g. '20261204N') when a TEST id is shown; opens that shift's record."""
         try:
             if self._sess is not None and self._sess.engine.running:
                 raise StepError("a scan is running")
@@ -482,12 +501,14 @@ class User:
             return dict(passed=False, error=str(e))
 
     def cal_show(self, name=None, ami=False):
+        """Show pending and accepted constants with their shift id. ami=True prints the AMI constants in node order."""
         try:
             self.rec.show(name, ami=ami, settings=self.settings)
         except Exception as e:
             print(f"FAIL cal_show: {e}")
 
     def cal_accept(self, name, source='live', by=None, force=False, reason=''):
+        """Accept a pending constant (shift lead). The value then gates later steps and goes to the AMI constants file."""
         try:
             if name in ('repeatability',) and source == 'live':
                 pass
@@ -496,6 +517,7 @@ class User:
             print(f"FAIL cal_accept {name}: {e}")
 
     def log(self, note):
+        """Write a note to the record and the eLog. Parsed forms: 'DARK <detector> run <n>', 'LAG <monitor> <lag> run <n>'."""
         try:
             run = None
             if self._sess is not None and self._sess.engine.running:
@@ -505,10 +527,14 @@ class User:
                     run = self._dev.get_run()
                 except Exception:
                     run = None
-            self.rec.log_note(note, run=run)
-            self._post(note, tag='note', run=run)
+            ev = self.rec.log_note(note, run=run)
+            err = self._post(note, tag='note', run=run, quiet=True)
+            kind = (ev or {}).get('type', 'note') if isinstance(ev, dict) else 'note'
+            print(f"DONE log ({kind}{', run %s' % run if run is not None else ''}): {note!r} -> record "
+                  f"{self.rec.latest_path}; eLog "
+                  + (f"posted (tags {self.profile.elog_tag}, note)" if err is None else f"NOT posted: {err}"))
         except Exception as e:
-            print(f"FAIL log: {e}")
+            print(f"FAIL log: {type(e).__name__}: {e}")
 
     def profile_set(self, **fields):
         """Tier 1 profile fills on shift (e.g. xrt_fe_foil_position=...); logged; the session restarts its engine."""
@@ -528,78 +554,113 @@ class User:
 
     # ---- 5.2 first use ------------------------------------------------------
     def first_use_dccm_insert(self, timeout=60.0):
+        """First DCCM insertion (SASE). Asks 'YAGs out, ACR told?'; inserts with the pink attenuation in;
+        sets the MFX attenuator to 1 the moment the state reads IN. No run. Opens the DCCM lock."""
         return self._do('first_use_dccm_insert', steps.first_use_dccm_insert, timeout=timeout)
 
     def dccm_test(self, delta_eV=20.0, move=True, timeout=60.0, settle=3.0, walk=False, sweep=False, record=False,
                   force=False, reason=''):
+        """Print DCCM PLC state and crystal readbacks; move +delta_eV (20) and back (from below). Verdict MOVED.
+        move=False only prints. No run."""
         return self._do('dccm_test', steps.dccm_test, delta_eV=delta_eV, move=move, timeout=timeout, settle=settle,
                         walk=walk, sweep=sweep, record=record, force=force, reason=reason)
 
     def first_use_vernier(self, delta_eV=1.0, follow_s=1.0):
+        """First SET1 write: +1 eV and back, each write verified, 1 s throughput reads. No run.
+        Opens the vernier lock (every subscan needs it)."""
         return self._do('first_use_vernier', steps.first_use_vernier, delta_eV=delta_eV, follow_s=follow_s)
 
     def first_use_k(self, acr_list=None, target=None):
+        """First SET2 write: one K request one ACR-list step above SET2 (or target=). Passes if AO805 acknowledges
+        within 20 s and completes within 30 s. acr_list=(lo, hi, step, k_max) from ACR. Opens the K lock."""
         return self._do('first_use_k', steps.first_use_k, acr_list=acr_list, target=target)
 
     def first_use_seed(self, delta_eV=1.0, follow_s=1.0):
+        """SET3 first use; reports SET3 absent on 12/4 (coupled seed control)."""
         return self._do('first_use_seed', steps.first_use_seed, delta_eV=delta_eV, follow_s=follow_s)
 
     # ---- 5.3 settings -------------------------------------------------------
     def set_monitor(self, i0='DG2'):
+        """Choose I0 for the next runs: 'DG2' (default) or 'DG1'."""
         return self._do('set_monitor', steps.set_monitor, i0=i0)
 
     def set_throughput_monitor(self, name, force=False, reason=''):
+        """Choose the subscan throughput monitor: 'HXX' (default), 'DG1' or 'DG2' (ladder level 1)."""
         return self._do('set_throughput_monitor', steps.set_throughput_monitor, name, force=force, reason=reason)
 
     def seed_control(self, mode):
+        """'coupled' (12/4) or 'independent' (only if SET3 exists and first_use_seed passed)."""
         return self._do('seed_control', steps.seed_control, mode)
 
     def subscan_mode(self, level, reason):
+        """Subscan ladder level 0-4 with a reason: 0 CA default, 1 DG1/DG2 monitor, 2 AMI-driven, 3 map, 4 SASE."""
         return self._do('subscan_mode', steps.subscan_mode, level, reason)
 
     def map_mode(self, on, reason='', force=False):
+        """Map mode on/off with a reason; refused on 12/4 without force (full subscan every scan)."""
         return self._do('map_mode', steps.map_mode, on, reason=reason, force=force)
 
     def beam_mode(self, mode, retune=False, keep=False, force=False, reason=''):
+        """'sase' or 'seeded'. Rewrites the AMI constants file."""
         return self._do('beam_mode', steps.beam_mode, mode, retune=retune, keep=keep, force=force, reason=reason)
 
     def set_sample(self, name):
+        """Set the sample: 'ip_foil', 'none', 'ferricyanide', 'blank', 'kapton'."""
         return self._do('set_sample', steps.set_sample, name)
 
     # ---- 5.4 phase P --------------------------------------------------------
     def e1_pink_foil(self, k=None, state_s=E1_STATE_S, att=None, record=True):
+        """E1, pink, DCCM OUT. Parks the XRT at 7122.5 eV if needed; one run (~3 min): XRT filter wheel
+        out/in/out/in on the Fe foil, 30 s each, one Zyla frame per state. att=None leaves the MFX attenuator as set.
+        Zyla maxima recorded, not judged. Nothing to accept."""
         return self._do('e1_pink_foil', steps.e1_pink_foil, k=k, state_s=state_s, att=att, record=record)
 
     def rowland_align(self, run_length=60, energy=7130.0, record=True, force=False, reason=''):
+        """Record-only check run for the Rowland spectrometer. Does NOT align anything (align the C6 motors by hand
+        watching epix100_0 in AMI). Needs sample 'ip_foil'; reads MFX:SPEC:C6 RBVs; one 60 s run. Proposes 'rowland'."""
         return self._do('rowland_align', steps.rowland_align, run_length=run_length, energy=energy, record=record,
                         force=force, reason=reason)
 
     # ---- 5.5 phase S --------------------------------------------------------
     def dccm_in(self, e_dccm=None, timeout=60.0):
+        """Insert the DCCM (attenuator to 1 the moment it reads IN), then DCCM to 7122 eV real (300 s timeout).
+        No run. Follow with x.s1_check()."""
         return self._do('dccm_in', steps.dccm_in, e_dccm=e_dccm, timeout=timeout)
 
     def dccm_out(self, att_t=1e-2, timeout=60.0, force=False, reason=''):
+        """Between scans: asks 'YAGs out? ACR told?', lowers the MFX attenuator to <= att_t (1e-2), removes the DCCM."""
         return self._do('dccm_out', steps.dccm_out, att_t=att_t, timeout=timeout, force=force, reason=reason)
 
     def s7_k_offset(self, ks=None, half=S7_HALF_EV, step=S7_STEP_EV, read_s=S7_READ_S, vernier_gain=None,
                     centre=None, record=True, force=False, reason=''):
+        """S7, SASE, DCCM in. One K request; one run: DCCM +-40 eV in 2 eV (41 points, 1 s each, ~2 min);
+        Gaussian + constant on HXX:DG1/GDET = SASE centre. Pass: fit ok, FWHM 8-30 eV. Proposes 'k_offset'."""
         return self._do('s7_k_offset', steps.s7_k_offset, ks=ks, half=half, step=step, read_s=read_s,
                         vernier_gain=vernier_gain, centre=centre, record=record, force=force, reason=reason)
 
     def s4_dccm_foil(self, norm=None, segments=None, dwell=S4_DWELL_S, prior_offset_eV=None, when='start',
                      record=True, force=False, reason=''):
+        """S4, DCCM in. Fe foil in the XRT branch; one run 7090-7140 eV (0.25 eV over 7105-7118, 90 points, 2 s,
+        ~4-5 min), XRT line / HXX:DG1. Offset = 7111.2 - inflection. Pass |offset| <= 5 eV, sigma <= 0.1 eV.
+        Proposes 'dccm_offset'. norm='inout' fallback; when='end' = S4e (+-5 eV, record only)."""
         return self._do('s4_dccm_foil', steps.s4_dccm_foil, norm=norm, segments=segments, dwell=dwell,
                         prior_offset_eV=prior_offset_eV, when=when, record=record, force=force, reason=reason)
 
     def d1_sase(self, energies=D1_ENERGIES_EV, dwell=D1_DWELL_S, record=True, force=False, reason=''):
+        """D1-SASE. One run at 7090, 7122, 7155 eV, 12 s each (~1 min), SET1 follows. Proposes 'd1_sase';
+        then tell ACR to start seeding."""
         return self._do('d1_sase', steps.d1_sase, energies=energies, dwell=dwell, record=record, force=force,
                         reason=reason)
 
     # ---- 5.6 phase W --------------------------------------------------------
     def s1_crosshairs(self, cams=('DG1', 'DG2', 'IP'), frames=50, record=True):
+        """S1, DCCM in, lenses out. Prompts YAG in/out per camera (DG1, DG2, IP; 50 frames each), one 30 s run at
+        7122 eV, wave8 mean. Proposes 'trajectory_s1' (the reference trajectory). cams=('DG1','DG2') skips the IP."""
         return self._do('s1_crosshairs', steps.s1_crosshairs, cams=cams, frames=frames, record=record)
 
     def s2_dccm_walk(self, energies=S2_ENERGIES_EV, cam='DG2', frames=50, record=True, force=False, reason=''):
+        """S2. DG2 YAG in; one run at 7085, 7160, 7122 eV (ends at 7122): DG2 frames + wave8. Record only.
+        Proposes 'trajectory_s2'."""
         return self._do('s2_dccm_walk', steps.s2_dccm_walk, energies=energies, cam=cam, frames=frames,
                         record=record, force=force, reason=reason)
 
@@ -620,70 +681,99 @@ class User:
         return self._do('blade11_watch', steps.blade11_watch, seconds=seconds)
 
     def s9_focus(self, lenses=(4, 5, 6), z=None, energy=XANES_K_CENTER_EV):
+        """S9. Moves only the TFS stage: coarse +-40 mm / 4 mm, fine +-12 mm / 1.5 mm on the IP camera, parabola fit,
+        park at the waist. No run. Proposes 'focus'."""
         return self._do('s9_focus', steps.s9_focus, lenses=lenses, z=z, energy=energy)
 
     def s10_seer_align(self, done=False, run_length=SEER_CHECK_S):
+        """S10. Prints the manual SEER procedure (Kapton flag in, Parker stages by hand <= 0.5 mm) and runs one
+        seer_check. done=True saves the positions and proposes 'seer_positions'."""
         return self._do('s10_seer_align', steps.s10_seer_align, done=done, run_length=run_length)
 
     def s5_xrt_position(self, energies=S5_ENERGIES_EV, frames=5, force=False, reason=''):
+        """S5. XRT line position at 7085, 7104, 7122.5, 7141, 7160 eV with the arm at the E1 park (re-parks only
+        if off the park, after asking). Checks the line stays on the camera, not saturated. Proposes 'xrt_position'."""
         return self._do('s5_xrt_position', steps.s5_xrt_position, energies=energies, frames=frames, force=force,
                         reason=reason)
 
     def s6_spec_maps(self, grid=S6_GRID_EV, dwell=S6_DWELL_S, record=True, force=False, reason=''):
+        """S6. Asks 'Kapton flag in, epix100 in the partition?'. One run 7085-7160 eV in 5 eV (5 s each, ~2 min),
+        SET1 follows. XRT pixel->energy linear map; proposes 'xrt_map' (SEER map from ARP)."""
         return self._do('s6_spec_maps', steps.s6_spec_maps, grid=grid, dwell=dwell, record=record, force=force,
                         reason=reason)
 
     def s8_lag_test(self, energy=S8_ENERGY_EV, run_s=S8_RUN_S, record=True, force=False, reason=''):
+        """S8. Asks 'BYKIK drops on?'. One 360 s run at 7130 eV on the IP foil; lag verdict from ARP."""
         return self._do('s8_lag_test', steps.s8_lag_test, energy=energy, run_s=run_s, record=record, force=force,
                         reason=reason)
 
     def sase_xanes(self, n=1, record=True, force=False, reason=''):
+        """SASE production: n runs of the 51-point scan, SET1 follows the DCCM, no subscan, ~5 min each."""
         return self._do('sase_xanes', steps.sase_xanes, n=n, record=record, force=force, reason=reason)
 
     # ---- 5.7 SEER -----------------------------------------------------------
     def seer_check(self, run_length=SEER_CHECK_S, energy=XANES_K_CENTER_EV, record=True):
+        """One 60 s run at 7122 eV on the Kapton flag for the SEER elastic line (judge it on epix100_1 in AMI)."""
         return self._do('seer_check', steps.seer_check, run_length=run_length, energy=energy, record=record)
 
     def seer_save(self, tag=None):
+        """Save the SEER Parker stage positions under a tag (default 'ge620_<shift_id>')."""
         return self._do('seer_save', steps.seer_save, tag)
 
     def seer_restore(self, tag):
+        """Move the SEER Parker stages to a saved tag (pulse picker closed, typed yes, <= 0.5 mm steps)."""
         return self._do('seer_restore', steps.seer_restore, tag)
 
     # ---- 5.8 phase D --------------------------------------------------------
     def s1_check(self, cams=('DG1', 'DG2', 'IP'), frames=50):
+        """S1' (seeded, lenses in). YAG prompts, no run; compares wave8/YAG positions with S1, S3, S9.
+        Pass: every wave8 within 0.1 mm. Proposes 'trajectory_s1_seeded'."""
         return self._do('s1_check', steps.s1_check, cams=cams, frames=frames)
 
     def d1_seeded(self, energies=D1_ENERGIES_EV, dwell=D1_DWELL_S, wide_half=SUBSCAN_WIDE_HALF_EV, record=True,
                   force=False, reason=''):
+        """D1-seeded. One run at 7090, 7122, 7155 eV: wide SET1 search (17 x 1 s) then subscans, 12 s dwells (~2-3 min).
+        Pass: subscans ok, seeded/SASE >= 1.5. Proposes 'd1_seeded'."""
         return self._do('d1_seeded', steps.d1_seeded, energies=energies, dwell=dwell, wide_half=wide_half,
                         record=record, force=force, reason=reason)
 
     def d3_subscan_map(self, energies=D3_ENERGIES_EV, record=True, force=False, reason=''):
+        """D3. One run of full subscans at 7085-7155 eV every 10 eV + 7160 (~2 min); smooth offset map.
+        Proposes 'subscan_map' (record; map mode off on 12/4)."""
         return self._do('d3_subscan_map', steps.d3_subscan_map, energies=energies, record=record, force=force,
                         reason=reason)
 
     def acceptance(self, mode=None, when='start', record=True, force=False, reason=''):
+        """Acceptance scan: the 51-point production scan on the IP foil, one run, subscan at every point (~11 min;
+        mode='sase': SET1 follows, ~5 min). Prints the check table; then x.cal_accept('acceptance') or
+        'acceptance_sase'. when='end' = end-of-shift scan (record only)."""
         return self._do('acceptance', steps.acceptance, mode=mode, when=when, record=record, force=force,
                         reason=reason)
 
     def repeatability(self, scan_a=None, scan_b=None):
+        """No run. Compares subscan offsets of the last two seeded acceptance scans (rms <= 0.15 eV, max <= 0.3 eV,
+        drift < 0.2 eV/h). Proposes 'repeatability'."""
         return self._do('repeatability', steps.repeatability, scan_a=scan_a, scan_b=scan_b)
 
     def xanes(self, n=1, k_request=None, record=True, force=False, reason=''):
+        """Production: n runs of the 51-point scan, full subscan, ~11 min each. Refuses ferricyanide before a passed
+        acceptance this shift. k_request= overrides the K request (ACR list)."""
         return self._do('xanes', steps.xanes, n=n, k_request=k_request, record=record, force=force, reason=reason)
 
     # ---- 5.9 end of shift ---------------------------------------------------
     def solvent_blank(self, grid='production', record=True, force=False, reason=''):
+        """Sample 'blank', one xanes (seeded) or sase_xanes, then restores the sample."""
         return self._do('solvent_blank', steps.solvent_blank, grid=grid, record=record, force=force, reason=reason)
 
     def end_of_shift(self):
+        """No run. Finalise the calibration record and print the shift summary."""
         r = self._do('end_of_shift', steps.end_of_shift)
         self.checklist_post()
         return r
 
     # ---- 5.10 ---------------------------------------------------------------
     def lens_ab(self, energy=LENS_AB_EV, measure_s=60):
+        """Withdrawn (D79): no prefocus lens; always refuses."""
         return self._do('lens_ab', steps.lens_ab, energy=energy, measure_s=measure_s)
 
 

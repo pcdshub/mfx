@@ -260,7 +260,17 @@ class Optics:
 
 @dataclass(frozen=True)
 class Detection:
-    jungfrau_alias: Optional[str] = 'jungfrau'            # CONFIRMED (psana detnames)
+    # Detector roles, CONFIRMED by the PI 2026-12-04: the Rowland spectrometer line (the HERFD /
+    # PFY signal) is on ePix100 epix100_0 (DAQ drp-srcf-cmp031); SEER is on epix100_1; the
+    # Jungfrau 16M ('jungfrau') is the forward-scattering detector: recorded, NOT the HERFD signal.
+    # (Older AMI constants keys jf_module_subset / jf_roi_set_id / jf_dark_run keep the name and
+    # refer to the forward-scatter Jungfrau; the HERFD keys are rowland_*.)
+    jungfrau_alias: Optional[str] = 'jungfrau'            # CONFIRMED (psana detnames); forward scattering
+    rowland_det: str = 'epix100_0'                        # CONFIRMED (PI 12-04): HERFD signal detector
+    rowland_det_shape: Tuple[int, int] = (704, 768)       # ePix100 rows x cols
+    # HERFD line ROI on epix100_0, [r0, r1, c0, c1] (half-open, calibrated frame). Default = full
+    # frame until the Rowland alignment (phase P) sets it; the AMI reads c['rowland_roi'].
+    rowland_roi: Tuple[int, int, int, int] = (0, 704, 0, 768)
     gas_detector_alias: str = 'gasdet'                    # CONFIRMED (psana detnames)
     rowland: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'LiNbO3 (2 3 -4)', 'radius_mm': 200, 'line': 'Fe Ka1',  # line OPEN 4
@@ -271,7 +281,7 @@ class Detection:
     seer: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'Ge(620)', 'radius_mm': 250, 'd_A': 0.8946, 'bragg_deg_7122': 76.6})
     seer_detector: Dict[str, Any] = field(default_factory=lambda: {
-        'name': 'epix100', 'daq_alias': 'epix100_1',      # LIKELY, confirm in Tier 1
+        'name': 'epix100', 'daq_alias': 'epix100_1',      # CONFIRMED (PI 12-04)
         'roi_px': (100, 620), 'rotation_deg': -1.6})
     seer_parker: Dict[str, str] = field(default_factory=lambda: {
         'z': 'MFX:USR:MMS:08', 'y': 'MFX:USR:MMS:09'})    # axis label of :08 to confirm

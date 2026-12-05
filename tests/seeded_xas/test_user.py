@@ -41,7 +41,7 @@ def test_api_names(x):
 
 def test_signatures(x):
     sig = lambda m: inspect.signature(getattr(x, m)).parameters   # noqa: E731
-    assert sig('e1_pink_foil')['att'].default == 1
+    assert sig('e1_pink_foil')['att'].default is None
     assert sig('xanes')['k_request'].default is None and sig('xanes')['n'].default == 1
     assert sig('s3_crl_align')['lenses'].default == (4, 5, 6) and sig('s3_crl_align')['test'].default is False
     assert sig('s2_dccm_walk')['energies'].default == (7085.0, 7160.0, 7122.0)

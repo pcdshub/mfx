@@ -214,7 +214,7 @@ class User:
         pass
     def xanes(self, n=1, k_request=None):
         pass
-    def e1_pink_foil(self, att=1):
+    def e1_pink_foil(self, att=None):
         pass
     def dry_run(self):
         {dry}
