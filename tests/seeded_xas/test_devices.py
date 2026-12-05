@@ -75,7 +75,7 @@ def test_post_never_raises():
     dev = Devices.from_profile(P, live=True, ca=FakeCA(), namespace={'dccm': FakeDCCM(), 'elog': el},
                                check_dccm_class=False)
     dev.post('PASS x', tag='s4', run=12)
-    assert el.posts == [('PASS x', 'seeded_xas,s4', 12)]
+    assert el.posts == [('PASS x', ['seeded_xas', 's4'], 12)]
 
     class Bad:
         def post(self, **k):
