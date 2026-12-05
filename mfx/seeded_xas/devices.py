@@ -337,7 +337,25 @@ def post_elog(msg, tags=None, run=None, ns=None):
             elog = None
     if elog is None:
         from mfx.db import elog          # noqa: F811 (hutch-python session module)
+    _check_elog_experiment(elog)
     elog.post(msg=msg, tags=tag_list(tags), run=run)
+
+
+_ELOG_WARNED = set()
+
+
+def _check_elog_experiment(elog, expected='mfx102094727'):
+    """HutchELog picks the MFX experiment that was active in the eLog when hutch-python started and
+    never re-checks. Warn (once per logbook) when that is not this experiment."""
+    try:
+        book = str((getattr(elog, 'logbooks', {}) or {}).get('experiment'))
+    except Exception:
+        return
+    if expected not in book and book not in _ELOG_WARNED:
+        _ELOG_WARNED.add(book)
+        print(f"WARNING eLog posts go to logbook {book!r}, not {expected}: hutch-python picked the experiment "
+              f"active when mfx3 started. Make {expected} active in the eLog, then restart mfx3 (or "
+              f"elog = elog.__class__('MFX')).")
 
 class Devices:
     """
