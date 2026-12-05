@@ -1,6 +1,6 @@
 # seeded_xas AMI node `lag` (graph `core`; global collector, once per heartbeat). Off-by-one check (A16, S8).
 # Input: RollingBuffer of (eventid, dccm_sp, MfxDg1BmMon, MfxDg2BmMon, Rowland ROI) for events with a
-# Jungfrau frame. Values are mean-subtracted per DCCM setpoint (03 0.7) so an edge jump between points does
+# Rowland (epix100_0) frame. Values are mean-subtracted per DCCM setpoint (03 0.7) so an edge jump between points does
 # not correlate at every lag. r(lag) pairs events whose DAQ times differ by lag pulses (120 Hz, +-2 ms).
 # Outputs: lag_table float64[6] = (best lag DG1, r0 DG1, r(best) DG1, same for DG2), alarm_lag (int 0/1),
 # summary. Alarm: r(0) < r_min while some |lag| <= 2 has r > r_min (flag only; production never stops, D55).
@@ -49,7 +49,7 @@ def lag_table(buf, p=PARAMS):
     tab = np.full(6, NAN)
     info = {}
     if buf is None or len(buf) < p['n_min']:
-        return tab, 0, {'note': 'too few Jungfrau events (%d)' % (0 if buf is None else len(buf))}
+        return tab, 0, {'note': 'too few Rowland ROI events (%d)' % (0 if buf is None else len(buf))}
     a = np.asarray(buf, dtype=object)
     eid = np.array([int(v) for v in a[:, 0]], dtype=np.uint64)
     o = np.argsort(eid)
@@ -92,7 +92,7 @@ class EventProcessor():
 
     def on_event(self, buf, *args, **kwargs):
         tab, alarm, info = lag_table(buf)
-        info['ALARM'] = ('LAG: monitor not correlated with the Jungfrau ROI at lag 0; '
+        info['ALARM'] = ('LAG: monitor not correlated with the Rowland (epix100_0) ROI at lag 0; '
                          "tag the run: x.log('LAG <monitor> <lag> run <n>')") if alarm else 'OK'
         info['events'] = 0 if buf is None else len(buf)
         return tab, int(alarm), info

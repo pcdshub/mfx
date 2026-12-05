@@ -2,7 +2,11 @@
 """Generate the five seeded_xas AMI-II graphs (02 8.8 / 03 0.1 names): core, subscan, cal, prod, trouble.
 
     python ami2/seeded_xas/make_graphs.py                 # defaults below -> ami2/seeded_xas/graphs/*.fc
-    python ami2/seeded_xas/make_graphs.py --jf-roi 18,100,160,0,1024 --seer none --xrt xrt_zyla:raw:image
+    python ami2/seeded_xas/make_graphs.py --rowland-roi 300,360,0,768 --seer none --xrt xrt_zyla:raw:image
+
+Rowland spectrometer (HERFD signal) = ePix100 epix100_0 (--rowland-det; ROI from c['rowland_roi'] when the
+constants have it, else --rowland-roi). SEER = epix100_1. The Jungfrau 16M is forward scattering, not the
+HERFD signal, and is in no graph unless --jungfrau jungfrau:raw:calib is given (cal: one module image).
 
 Every PythonEditor text is the matching file in nodes/ with its PARAMS line replaced, so the pure functions
 the tests import are exactly the code AMI runs. Source names are parameters so another hutch rewires inputs
@@ -29,8 +33,9 @@ DEFAULTS = dict(
     dccm_sp='dccm_sp', dccm_rbv='dccm_rbv',
     gd='gasdet:raw:f11ENRC', hxx='HxxDg1BmMon:raw:totalIntensityJoules',
     dg1='MfxDg1BmMon:raw:totalIntensityJoules', dg2='MfxDg2BmMon:raw:totalIntensityJoules',
-    jf='jungfrau:raw:calib', seer='epix100_1:raw:calib', xrt='none', cam='inline_alvium:raw:value', cam_type='float', cam_shape='',
-    jf_roi='18,0,512,0,1024', jf_bkg='0,0,0,0,0', seer_roi='0,704,0,768', seer_axis=0,
+    rowland_det='epix100_0', rowland_roi='0,704,0,768', rowland_bkg='0,0,0,0',
+    jungfrau='none', seer='epix100_1:raw:calib', xrt='none', cam='inline_alvium:raw:value', cam_type='float', cam_shape='',
+    jf_roi='18,0,512,0,1024', seer_roi='0,704,0,768', seer_axis=0,
     xrt_roi='0,100000,0,100000', xrt_axis=0, cam_roi='0,100000,0,100000',
     subscan_buffer=3600, f_arch=1.0, constants='',
 )
@@ -76,13 +81,32 @@ def add_constants(f, a, pick=True):
 
 
 def srcs(f, a, names):
-    types = {'jf': A3, 'seer': A2, 'xrt': A2, 'cam': A2}
+    types = {'jungfrau': A3, 'seer': A2, 'xrt': A2, 'cam': A2}
     for n in names:
         f.source(getattr(a, n), types.get(n, FLOAT))
 
 
 def O(node, term='Out'):
     return (node, term)
+
+
+def rowland_src(a):
+    d = a.rowland_det
+    return d if (d == 'none' or ':' in d) else d + ':raw:calib'
+
+
+def rowland_name(a):
+    return a.rowland_det.split(':')[0]
+
+
+def add_rowland(f, a):
+    """Node `rowland_roi` (worker): HERFD-line ROI sum on the Rowland ePix100 (default epix100_0)."""
+    src = rowland_src(a)
+    f.source(src, A2)
+    f.python('rowland_roi', [('calib', A2, O(src)), ('k', ANY, O('constants'))], [('roi', FLOAT), ('bkg', FLOAT)],
+             node_text('rowland_roi.py', {'roi': box(a.rowland_roi), 'bkg': box(a.rowland_bkg)}), col=1,
+             label='Rowland (%s) HERFD-line ROI (worker)' % rowland_name(a))
+    return O('rowland_roi', 'roi')
 
 
 def e_axis(a):
@@ -131,12 +155,10 @@ def g_subscan(a):
 def g_prod(a):
     f = FC('prod')
     add_constants(f, a)
-    srcs(f, a, ['jf', 'gd', 'hxx', 'dg1', 'dg2'])
+    srcs(f, a, ['gd', 'hxx', 'dg1', 'dg2'])
     sp, rbv = add_dccm(f, a)
-    f.python('jf_roi', [('calib', A3, O(a.jf))], [('roi', FLOAT), ('bkg', FLOAT)],
-             node_text('jf_roi.py', {'roi': box(a.jf_roi), 'bkg': box(a.jf_bkg)}), col=1,
-             label='Jungfrau Rowland-line ROI (worker)')
-    f.python('prod_chain', [('roi', FLOAT, O('jf_roi', 'roi')), ('gd', FLOAT, O(a.gd)), ('hxx', FLOAT, O(a.hxx)),
+    roi = add_rowland(f, a)
+    f.python('prod_chain', [('roi', FLOAT, roi), ('gd', FLOAT, O(a.gd)), ('hxx', FLOAT, O(a.hxx)),
                             ('dg1', FLOAT, O(a.dg1)), ('dg2', FLOAT, O(a.dg2)), ('sp', FLOAT, sp),
                             ('rbv', FLOAT, rbv), ('k', ANY, O('constants'))],
              [('key', FLOAT), ('roi_v', FLOAT), ('dg2_v', FLOAT), ('dg1_v', FLOAT)],
@@ -149,8 +171,8 @@ def g_prod(a):
              [('e', A1), ('mu', A1), ('mu_alt', A1), ('acc', A1), ('summary', ANY)],
              node_text('xanes.py', {'axis': e_axis(a)}), col=4, label='XANES and acceptance checks (E1, P1)')
     f.line_plot('P1 XANES', [(O('xanes', 'e'), O('xanes', 'mu')), (O('xanes', 'e'), O('xanes', 'mu_alt'))],
-                col=5, label='P1/E1 mu = Rowland ROI / I0 vs energy (primary I0 trace 1, other I0 trace 2)')
-    f.objview('E1 checks', O('xanes', 'summary'), col=5, label='E1 acceptance checks / P1 readout')
+                col=5, label='P1/E1 mu = Rowland (%s) ROI / I0 vs energy (primary I0 trace 1, other I0 trace 2)' % rowland_name(a))
+    f.objview('E1 checks', O('xanes', 'summary'), col=5, label='E1 acceptance checks / P1 readout, Rowland (%s)' % rowland_name(a))
     f.pvexport('pv_acc_checks', 'acc_checks', O('xanes', 'acc'), col=5)
     return f
 
@@ -177,21 +199,18 @@ def g_core(a):
     f.objview('A2 constants', O('cal_status', 'summary'), col=4, label='A2 calibration status')
     f.pvexport('pv_alarm_stale_cal', 'alarm_stale_cal', O('cal_status', 'stale'))
     f.pvexport('pv_alarm_not_accepted', 'alarm_not_accepted', O('cal_status', 'not_acc'))
-    # A16 lag check on the Jungfrau ROI
-    if a.jf != 'none':
-        f.source(a.jf, A3)
-        f.python('jf_roi', [('calib', A3, O(a.jf))], [('roi', FLOAT), ('bkg', FLOAT)],
-                 node_text('jf_roi.py', {'roi': box(a.jf_roi), 'bkg': box(a.jf_bkg)}), col=1,
-                 label='Jungfrau Rowland-line ROI (worker)')
+    # A16 lag check on the Rowland (epix100_0) ROI
+    if a.rowland_det != 'none':
+        roi = add_rowland(f, a)
         sp, _ = add_dccm(f, a)
-        f.rolling('lag_buffer', 2400, [O('eventid'), sp, O(a.dg1), O(a.dg2), O('jf_roi', 'roi')])
+        f.rolling('lag_buffer', 2400, [O('eventid'), sp, O(a.dg1), O(a.dg2), roi])
         f.python('lag', [('buf', A1, O('lag_buffer'))], [('table', A1), ('alarm', INT), ('summary', ANY)],
                  node_text('lag.py'), col=3, label='A16 off-by-one check')
-        f.objview('A16 lag', O('lag', 'summary'), col=4, label='A16 r(lag) MfxDg1/MfxDg2 vs Rowland ROI')
+        f.objview('A16 lag', O('lag', 'summary'), col=4, label='A16 r(lag) MfxDg1/MfxDg2 vs Rowland (%s) ROI' % rowland_name(a))
         f.pvexport('pv_alarm_lag', 'alarm_lag', O('lag', 'alarm'))
         f.pvexport('pv_lag_table', 'lag_table', O('lag', 'table'))
     # A24/A26 SEER and A19/A20 XRT: projection + centroid
-    for key, roi, axis, tag in (('seer', a.seer_roi, a.seer_axis, 'A24 SEER epix100'),
+    for key, roi, axis, tag in (('seer', a.seer_roi, a.seer_axis, 'A24 SEER epix100_1'),
                                 ('xrt', a.xrt_roi, a.xrt_axis, 'A19 XRT Zyla')):
         src = getattr(a, key)
         if src == 'none':
@@ -252,12 +271,22 @@ def g_cal(a):
             f.line_plot('C4 S4 edge', [(O('s4_edge', 'x'), O('s4_edge', 'mu')), (O('s4_edge', 'x'), O('s4_edge', 'dmu'))],
                         col=4, label="C4 (S4) 'xrt_line_over_hxx': -ln(XRT line / HxxDg1BmMon) and derivative vs %s" % e_axis(a))
             f.objview('C4 S4 offset', O('s4_edge', 'summary'), col=4, label='C4 inflection, DCCM offset = 7111.2 - E')
-    if a.jf != 'none':        # C14: the one optional decimated image (one Jungfrau module), for the Rowland ROI
-        f.source(a.jf, A3)
+    if a.rowland_det != 'none':   # C14: the one decimated image, Rowland ePix100, to place the HERFD ROI
+        src = rowland_src(a)
+        f.source(src, A2)
+        f.python('rowland_img', [('calib', A2, O(src))], [('img', A2)], node_text('cam_thumb.py', {'bin': 2}),
+                 col=1, label='C14 Rowland (%s) image (2x2 binned)' % rowland_name(a))
+        f.image('C14 Rowland image', O('rowland_img', 'img'), col=4,
+                label='C14 Rowland (%s) HERFD line, 2x2 binned: set --rowland-roi / c[rowland_roi] (full-res px = 2 x)'
+                % rowland_name(a))
+    if a.jungfrau != 'none':  # optional: Jungfrau 16M forward scattering (not the HERFD signal), one module
+        f.source(a.jungfrau, A3)
         m = box(a.jf_roi)[0]
-        f.python('jf_module', [('calib', A3, O(a.jf))], [('img', A2)], node_text('cam_thumb.py', {'bin': 2, 'module': m}),
-                 col=1, label='C14 Jungfrau module %d (2x2 binned)' % m)
-        f.image('C14 Jungfrau module', O('jf_module', 'img'), col=4, label='C14 Rowland line on Jungfrau module %d' % m)
+        f.python('jf_module', [('calib', A3, O(a.jungfrau))], [('img', A2)],
+                 node_text('cam_thumb.py', {'bin': 2, 'module': m}),
+                 col=1, label='Jungfrau module %d (2x2 binned), forward scattering' % m)
+        f.image('Jungfrau forward scattering', O('jf_module', 'img'), col=4,
+                label='Jungfrau 16M module %d, forward scattering (not HERFD)' % m)
     return f
 
 
@@ -283,7 +312,7 @@ def g_trouble(a):
         f.connect(n, 'cen', n + '_cen_avg', 'In')
         f.scalar_plot(tag + ' centroid', [O(n + '_cen_avg')], 600, col=4, label=tag + ' horizontal centroid (px)')
         if key == 'cam':
-            f.python('cam_thumb', [('img', ANY, O(src))], [('img', A2)],
+            f.python('cam_thumb', [('frame', ANY, O(src))], [('img', A2)],
                      node_text('cam_thumb.py', {'bin': 4, 'shape': shape}), col=1,
                      label='camera 4x4 binned')
             f.image('T camera image', O('cam_thumb', 'img'), col=4, label='camera image (4x4 binned, pink beam / YAG)')

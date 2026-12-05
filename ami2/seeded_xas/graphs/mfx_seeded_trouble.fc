@@ -211,6 +211,13 @@
     "reset_on_run": true,
     "label": "camera 4x4 binned",
     "terminals": {
+     "frame": {
+      "io": "in",
+      "removable": true,
+      "ttype": "typing.Any",
+      "optional": false,
+      "group": null
+     },
      "img": {
       "io": "out",
       "removable": true,
@@ -284,7 +291,7 @@
    "inline_alvium:raw:value",
    "Out",
    "cam_thumb",
-   "img"
+   "frame"
   ],
   [
    "cam_thumb",

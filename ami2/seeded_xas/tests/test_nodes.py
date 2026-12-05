@@ -12,6 +12,7 @@ import cal_status
 import xanes
 import lag
 import jf_roi
+import rowland_roi
 import prod_chain
 import cam_proj
 import cam_thumb
@@ -156,6 +157,35 @@ def test_jf_roi_sums_box_and_subtracts_background():
     p = {'roi': (18, 100, 110, 200, 300), 'bkg': (18, 300, 310, 200, 300)}
     s, b = jf_roi.roi_pair(a, p)
     assert s == pytest.approx(5 * 1000) and b == pytest.approx(1000)
+
+
+def test_rowland_roi_epix100_box_background_and_constants():
+    a = np.ones((704, 768), np.float32)
+    a[300:310, 200:300] += 5
+    s, b = rowland_roi.roi_pair(a, (300, 310, 200, 300), (400, 410, 200, 300))
+    assert s == pytest.approx(5 * 1000) and b == pytest.approx(1000)
+    assert rowland_roi.pick_roi({'c': {}, 'shift_of': {}}) == (0, 704, 0, 768)       # PARAMS default
+    assert rowland_roi.pick_roi(None) == (0, 704, 0, 768)
+    assert rowland_roi.pick_roi({'c': {'rowland_roi': [300, 310, 200, 300]}}) == (300, 310, 200, 300)
+    assert rowland_roi.pick_roi({'c': {'rowland_roi': [5, 5, 0, 1]}}) == (0, 704, 0, 768)  # empty box
+    ep = rowland_roi.EventProcessor()
+    s, _ = ep.on_event(a, {'c': {'rowland_roi': (300, 310, 200, 300)}})
+    assert s == pytest.approx(6 * 1000)
+    assert ep.on_event(a, {'c': {}})[0] == pytest.approx(704 * 768 + 5000)
+
+
+def test_graphs_use_epix100_0_for_rowland_and_no_jungfrau(tmp_path):
+    import make_graphs
+    make_graphs.main(['--out', str(tmp_path)])
+    for g in ('prod', 'core', 'cal'):
+        t = open(str(tmp_path / ('mfx_seeded_%s.fc' % g))).read()
+        assert 'epix100_0:raw:calib' in t and 'Rowland (epix100_0)' in t, g
+    for g in GRAPH_NAMES:
+        t = open(str(tmp_path / ('mfx_seeded_%s.fc' % g))).read()
+        assert 'jungfrau' not in t.lower(), g
+    assert 'epix100_1:raw:calib' in open(str(tmp_path / 'mfx_seeded_core.fc')).read()
+    d = json.load(open(str(tmp_path / 'mfx_seeded_prod.fc')))
+    assert 'rowland_roi' in json.dumps(d) and 'jf_roi' not in json.dumps(d)
 
 
 # -- core / cal ----------------------------------------------------------------------------------------

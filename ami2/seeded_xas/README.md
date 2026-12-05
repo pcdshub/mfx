@@ -4,11 +4,18 @@ Five graphs, names fixed by 02 8.8 / 03 0.1 (the names are part of the PV names)
 
 | File | Graph | Load | What the operator watches |
 |---|---|---|---|
-| `graphs/mfx_seeded_core.fc` | `core` | whole shift, from phase P | gas detector, HxxDg1BmMon, MfxDg1BmMon, MfxDg2BmMon (1 s means), T = HxxDg1BmMon/gasdet, A2 constants status, A16 lag check (Jungfrau ROI vs DG1/DG2), SEER epix100 line + centroid (+ XRT Zyla when its alias is given) |
+| `graphs/mfx_seeded_core.fc` | `core` | whole shift, from phase P | gas detector, HxxDg1BmMon, MfxDg1BmMon, MfxDg2BmMon (1 s means), T = HxxDg1BmMon/gasdet, A2 constants status, A16 lag check (Rowland (epix100_0) ROI vs DG1/DG2), SEER epix100_1 line + centroid (+ XRT Zyla when its alias is given) |
 | `graphs/mfx_seeded_subscan.fc` | `subscan` | from `x.first_use_vernier()` to end of shift; never re-applied during a scan | C11: the newest subscan window (T per sub-step vs detuning), AMI centre, AMI - hutch centre. Serves the level-2 exports |
-| `graphs/mfx_seeded_cal.fc` | `cal` | phases P, S, W | C7 (S7) T vs E_dccm per K request + K offset table; C6 (S6) XRT/SEER centroid vs E_dccm with fits; C4 (S4) foil edge and DCCM offset (needs the XRT alias); C14 one Jungfrau module image for the Rowland ROI |
-| `graphs/mfx_seeded_prod.fc` | `prod` | acceptance and production scans | P1/E1 live XANES mu = Rowland ROI / I0 vs energy (primary I0 per constants, other I0 as trace 2), E1 checks (edge jump 10 sigma or 50 % of the reference, step rule, inflection record only) |
+| `graphs/mfx_seeded_cal.fc` | `cal` | phases P, S, W | C7 (S7) T vs E_dccm per K request + K offset table; C6 (S6) XRT/SEER centroid vs E_dccm with fits; C4 (S4) foil edge and DCCM offset (needs the XRT alias); C14 Rowland (epix100_0) image (2x2 binned) to place the HERFD ROI |
+| `graphs/mfx_seeded_prod.fc` | `prod` | acceptance and production scans | P1/E1 live XANES mu = Rowland (epix100_0) ROI / I0 vs energy (primary I0 per constants, other I0 as trace 2), E1 checks (edge jump 10 sigma or 50 % of the reference, step rule, inflection record only) |
 | `graphs/mfx_seeded_trouble.fc` | `trouble` | pink beam / troubleshooting only | camera image (4x4 binned, <= 2 frames/s/worker), centroid, max ADU (saturation); T1 Zyla max ADU when the XRT alias is given |
+
+Detectors (PI 12-04): the Rowland spectrometer (HERFD signal) is on ePix100 **`epix100_0`** (704x768
+calibrated frame), SEER on `epix100_1`. The Jungfrau 16M is forward scattering, not the HERFD signal, and is
+in no graph by default (`--jungfrau none`; `--jungfrau jungfrau:raw:calib` adds one module image to `cal`).
+**Operator: set the Rowland ROI on epix100_0 after aligning the crystal** (C14 image in `cal`; then
+`rowland_roi` in the constants, or `--rowland-roi r0,r1,c0,c1` / the `rowland_roi` node `PARAMS`).
+Until then the ROI is the full frame `0,704,0,768`.
 
 ## Constants (02 8.8): how they get in
 
@@ -40,7 +47,7 @@ from the AMI workers is confirmed.
   7085-7109) >= 10 sigma, or >= 50 % of `acceptance_ref_jump` once that key is in; check 7 no step > 4 sigma
   outside 7108-7125 eV. The inflection is a record, never a gate. `x.xanes()` decides on hutch python's
   verdict, not on AMI.
-- **A16 lag**: r(lag) of per-setpoint mean-subtracted DG1/DG2 against the Rowland ROI, lags -2..2 pulses.
+- **A16 lag**: r(lag) of per-setpoint mean-subtracted DG1/DG2 against the Rowland (epix100_0) ROI, lags -2..2 pulses.
   ALARM if lag 0 does not correlate but another lag does: tag the run, production goes on (D55).
 - **A2**: missing = not accepted this shift (`''` in `shift_of`); STALE = a value from another shift.
 
@@ -54,14 +61,15 @@ computed, the rest NaN). Heartbeat PVs are automatic. No Caput/Pvput node anywhe
 
 ## Changing detectors, ROIs, aliases
 
-`python ami2/seeded_xas/make_graphs.py --help`. Examples: `--jf-roi 18,100,160,0,1024` (module, row0, row1,
-col0, col1), `--jf-bkg ...`, `--seer-roi 0,704,0,768`, `--xrt <zyla alias>:raw:image`, `--vern vern_set
+`python ami2/seeded_xas/make_graphs.py --help`. Examples: `--rowland-det epix100_0 --rowland-roi 300,360,0,768`
+(row0, row1, col0, col1 on the epix100_0 calibrated frame; `c['rowland_roi']` in the constants overrides it
+when present), `--rowland-bkg ...`, `--jungfrau none` (default), `--seer epix100_1:raw:calib --seer-roi 0,704,0,768`, `--xrt <zyla alias>:raw:image`, `--vern vern_set
 --kset k_set --dccm-sp dccm_sp --dccm-rbv dccm_rbv` (03 0.2 names once the December epicsArch has them),
 `--f-arch 2` (measured epicsArch rate).
 `--dccm-energy th1` (default) bins on E_dccm from `--dccm-th1 DCCM_th1` (TH1.RBV, Si(111) d = 3.13560 A,
 axis "E_dccm from TH1 (uncal.)", 0.05 eV bins, settled = < 0.05 eV change between consecutive epicsArch
 samples); `--dccm-energy sp` uses `--dccm-sp`/`--dccm-rbv` (default `dccm_sp`/`dccm_rbv`, keV if < 100). A source given as `none` drops its items. On shift, the ROI can also
-be edited in the `jf_roi` node's `PARAMS` line between runs. Rerun the generator after editing `nodes/*.py`;
+be edited in the `rowland_roi` node's `PARAMS` line between runs. Rerun the generator after editing `nodes/*.py`;
 `tests/test_nodes.py` fails if the committed `.fc` files are stale.
 
 Tests: `python -m pytest ami2/seeded_xas/tests -q` (psana env; P1 clone and samples paths via `MFX_CLONE`,
