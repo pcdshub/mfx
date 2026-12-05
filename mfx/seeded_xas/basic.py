@@ -126,3 +126,57 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
            f"beam {x.settings.beam_mode}, XRT {'tracking ' + trk.track if trk else 'parked'}; points {out}")
     x.log(msg)
     return dict(run=run, status=status, csv=str(out), n=len(rows))
+
+
+def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None):
+    """Overlap the seeded line with the DCCM: DCCM fixed, SET1 stepped from centre-half to centre+half (from below),
+    a read_s channel-access mean of monitor / gas detector at each step, peak by the 3-point log-parabola around the
+    maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
+    from .subscan import log_parabola
+    import numpy as np
+    d, p = x.dev, x.profile
+    mon_key = monitor or x.settings.tput_mon or p.throughput_default
+    mon = p.throughput_monitors[mon_key]
+    vr = VernierRequest(d, d.clock)
+    set1_0 = vr.get()
+    c = set1_0 if centre is None else float(centre)
+    reqs = list(np.round(np.arange(c - half, c + half + 1e-9, step), 3))
+    dccm = d.dccm_rbv_eV()[0]
+    print(f"overlap: DCCM {dccm:.2f} eV fixed; SET1 {reqs[0]:.2f} -> {reqs[-1]:.2f} in {step:g} eV, {read_s:g} s each, "
+          f"{mon_key} ({mon}) / GD")
+    rows = []
+    try:
+        vr.write(reqs[0] - 1.0, settle_s=0.0)
+        for r in reqs:
+            vr.write(r, settle_s=settle)
+            rd = d.read_mean(mon, p.gas_detector_pv, read_s)
+            t = rd['ratio'] if rd.get('ok') else float('nan')
+            rows.append((r, t, rd.get('signal'), rd.get('norm')))
+    except KeyboardInterrupt:
+        print("ABORTED (Ctrl-C)")
+    t = np.array([q[1] for q in rows], float)
+    ok = np.isfinite(t)
+    top = np.nanmax(t) if ok.any() else float('nan')
+    for r, v, sig, gd in rows:
+        bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
+        print(f"  SET1 {r:9.2f}   T {v:11.4g}   {bar}")
+    peak = None
+    if ok.sum() >= 3:
+        i = int(np.nanargmax(t))
+        if 0 < i < len(t) - 1 and np.all(t[i - 1:i + 2] > 0):
+            dlt, valid, _ = log_parabola(t[i - 1], t[i], t[i + 1])
+            peak = rows[i][0] + (dlt * step if valid else 0.0)
+        else:
+            peak = rows[i][0]
+            print("NOTE maximum at the scan edge: widen half= or move centre=")
+    if peak is not None and set_peak:
+        vr.write(peak - 1.0, settle_s=0.0)
+        vr.write(peak, settle_s=settle)
+        msg = f"overlap: peak SET1 {peak:.2f} eV at DCCM {dccm:.2f} eV (SET1 - DCCM {peak - dccm:+.2f} eV); SET1 set to the peak"
+    else:
+        vr.write(set1_0 - 1.0, settle_s=0.0)
+        vr.write(set1_0, settle_s=settle)
+        msg = (f"overlap: peak SET1 {peak:.2f} eV" if peak is not None else "overlap: no peak") + \
+              f" at DCCM {dccm:.2f} eV; SET1 put back to {set1_0}"
+    x.log(msg)
+    return dict(peak_set1_eV=peak, dccm_eV=dccm, offset_eV=(peak - dccm) if peak is not None else None, rows=rows)
