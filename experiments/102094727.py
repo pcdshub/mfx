@@ -166,6 +166,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  phase W    x.s1_crosshairs() x.s2_dccm_walk() x.s3_crl_align((4, 5, 6)) x.s9_focus((4, 5, 6)) x.s10_seer_align()
             x.s5_xrt_position() x.s8_lag_test() x.acceptance(mode='sase') x.sase_xanes(n)
  SEER       x.seer_check() x.seer_save(tag) x.seer_restore(tag)
+ basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
  end        x.solvent_blank() x.acceptance(when='end') x.s4_dccm_foil(when='end') x.end_of_shift()
  lens A/B   x.lens_ab()  (withdrawn, D79: no prefocus)
@@ -706,6 +707,20 @@ class User:
         """S8. Asks 'BYKIK drops on?'. One 360 s run at 7130 eV on the IP foil; lag verdict from ARP."""
         return self._do('s8_lag_test', steps.s8_lag_test, energy=energy, run_s=run_s, record=record, force=force,
                         reason=reason)
+
+    def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None):
+        """The 51-point XANES grid with NO guards: any sample, beam mode or DCCM state. DCCM OUT: SET1 = E at
+        each point (seeded: the seed crystal follows). DCCM IN: DCCM to E - DCCM offset and SET1 = E, no subscan.
+        One free-running run, points CSV (points/basic_xanes_runNNNN.csv), eLog line. Ctrl-C ends the run and
+        restores SET1. grid= any list of eV; dccm=True/False forces moving the DCCM or not.
+        track=None: XRT parked; track='th': XRT crystal angle follows the energy; track='all': crystal, camera
+        angle and camera Y follow. Relative to the present XRT position, set for e_ref (default first point);
+        the XRT returns to its start at the end."""
+        try:
+            from mfx.seeded_xas.basic import basic_xanes
+            return basic_xanes(self, grid=grid, dwell=dwell, record=record, dccm=dccm, track=track, e_ref=e_ref)
+        except Exception as e:
+            print(f"FAIL basic_xanes: {type(e).__name__}: {e}")
 
     def sase_xanes(self, n=1, record=True, force=False, reason=''):
         """SASE production: n runs of the 51-point scan, SET1 follows the DCCM, no subscan, ~5 min each."""
