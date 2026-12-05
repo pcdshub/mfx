@@ -532,7 +532,7 @@ class User:
             kind = (ev or {}).get('type', 'note') if isinstance(ev, dict) else 'note'
             print(f"DONE log ({kind}{', run %s' % run if run is not None else ''}): {note!r} -> record "
                   f"{self.rec.latest_path}; eLog "
-                  + ("posted (tag seeded_xas,note)" if err is None else f"NOT posted: {err}"))
+                  + (f"posted (tags {self.profile.elog_tag}, note)" if err is None else f"NOT posted: {err}"))
         except Exception as e:
             print(f"FAIL log: {type(e).__name__}: {e}")
 

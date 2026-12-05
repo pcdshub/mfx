@@ -310,6 +310,15 @@ DCCM_TIMEOUT_S_PER_EV = 1.0
 
 
 
+def tag_list(tags) -> list:
+    """'seeded_xas,note' or ['a', 'b'] -> ['seeded_xas', 'note'] (the eLog API takes a list of tags)."""
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = tags.split(',')
+    return [t.strip() for t in tags if t and t.strip()]
+
+
 def post_elog(msg, tags=None, run=None, ns=None):
     """Post to the experiment eLog via hutch-python's elog object (namespace 'elog', else mfx.db.elog,
     as experiments/102095027.py does). Raises on failure."""
@@ -328,7 +337,7 @@ def post_elog(msg, tags=None, run=None, ns=None):
             elog = None
     if elog is None:
         from mfx.db import elog          # noqa: F811 (hutch-python session module)
-    elog.post(msg=msg, tags=tags, run=run)
+    elog.post(msg=msg, tags=tag_list(tags), run=run)
 
 class Devices:
     """
@@ -451,7 +460,7 @@ class Devices:
             if self.world is not None:
                 self.world.elog.post(msg, tags=tags, run=run)
             else:
-                post_elog(msg, tags=tags, run=run, ns=self.ns)
+                post_elog(msg, tags=tag_list(tags), run=run, ns=self.ns)
             return None
         except Exception as e:
             err = f"{type(e).__name__}: {e}"
