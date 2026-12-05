@@ -12,6 +12,14 @@ from .requests import VernierRequest
 from .scan import DaqRun, xanes_points
 
 
+def dccm_from_below(d, target, back=1.0, last=None):
+    """DCCM to target always from below (hysteresis): via target - back unless the last setpoint is already
+    below target. Returns the move_dccm dict of the final move."""
+    if last is None or not (last < target - 1e-3):
+        d.move_dccm(target - back)
+    return d.move_dccm(target)
+
+
 def d29_grid():
     return [float(p.e_real if p.e_real is not None else p.e_dccm) for p in xanes_points()]
 
@@ -85,8 +93,10 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     try:
         run = daq.begin(record)
         vr.write((grid[0] - off + so if move_dccm else grid[0]) - approach_eV, settle_s=0.0)
+        last_sp = None
         for i, e in enumerate(grid):
-            m = d.move_dccm(e - off) if move_dccm else {}
+            m = dccm_from_below(d, e - off, back=approach_eV, last=last_sp) if move_dccm else {}
+            last_sp = e - off
             e_set1 = (e - off + so) if move_dccm else e
             th = trk.goto(e) if trk else ''
 
@@ -134,7 +144,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
 
 
 def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None,
-            record=True, update_offset=True):
+            record=True, update_offset=True, backlash=1.0):
     """Overlap the seeded line with the DCCM: DCCM fixed, SET1 stepped from centre-half to centre+half (from below),
     a read_s channel-access mean of monitor / gas detector at each step, peak by the 3-point log-parabola around the
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
@@ -147,6 +157,11 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
     set1_0 = vr.get()
     c = set1_0 if centre is None else float(centre)
     reqs = list(np.round(np.arange(c - half, c + half + 1e-9, step), 3))
+    if backlash:
+        sp = d.dccm_setpoint_eV()
+        sp = d.dccm_rbv_eV()[0] if sp is None else float(sp)
+        dccm_from_below(d, sp, back=float(backlash))      # same approach direction every time (hysteresis)
+        print(f"overlap: DCCM backlash: {sp - backlash:.2f} -> {sp:.2f} eV; SET1 from {reqs[0] - 1.0:.2f} up")
     dccm = d.dccm_rbv_eV()[0]
     print(f"overlap: DCCM {dccm:.2f} eV fixed; SET1 {reqs[0]:.2f} -> {reqs[-1]:.2f} in {step:g} eV, {read_s:g} s each, "
           f"{mon_key} ({mon}) / GD")
