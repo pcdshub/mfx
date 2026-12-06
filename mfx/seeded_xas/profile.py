@@ -194,6 +194,17 @@ class XRTProfile:
     xrt_foil_out_position: Optional[Union[float, str]] = 0.0   # deg, STEP:XRT1:446 = no foil (PI 12-04)
     xrt_foil_location: str = 'branch'                     # DECIDED (D72); record only
     xrt_park_eV: float = 7122.5                           # ASSUMED
+    xrt_locked: bool = True   # PI 12-06 15:14: XRT centred on the beam for ACR seeding tuning; no code moves it
+    # XRT reference (centred by hand at a known energy) and pixel map, set on shift (x.xrt_set_reference / x.xrt_set_map)
+    xrt_ref_eV: Optional[float] = None
+    xrt_ref_th: Optional[float] = None
+    xrt_ref_tth: Optional[float] = None
+    xrt_ref_camy: Optional[float] = None
+    xrt_map_e0: Optional[float] = None
+    xrt_map_px0: Optional[float] = None
+    xrt_map_disp: float = 0.05793          # eV/px, djr notch runs 42-46 (agent 0.05804)
+    xrt_map_th: Optional[float] = None
+    xrt_map_tth: Optional[float] = None
     xrt_crystal_offset_deg: float = -1.84                 # PI 12-06: XRT GUI at a DCCM-calibrated energy, crystal angle difference (12-04: -1.88)
     xrt_window_eV: Tuple[float, float] = (7085.0, 7160.0)  # DECIDED (D29)
     xrt_sevr_pv: str = 'XRT:HXS:TRNS.SEVR'

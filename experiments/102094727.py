@@ -170,6 +170,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  overlap    x.overlap(half=5, step=0.5)  SET1 scan over the fixed DCCM, sets SET1 to the peak
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
  rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
+ XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
  end        x.solvent_blank() x.acceptance(when='end') x.s4_dccm_foil(when='end') x.end_of_shift()
  lens A/B   x.lens_ab()  (withdrawn, D79: no prefocus)
@@ -785,6 +786,35 @@ class User:
                                 set_peak=set_peak, **kw)
         except Exception as e:
             print(f"FAIL rowland_scan: {type(e).__name__}: {e}")
+
+    # ---- XRT spectrometer helpers (12-06) ------------------------------------
+    def xrt_where(self):
+        """Present XRT axes, the centre energy they correspond to (from the reference) and the map check."""
+        return self._basic('xrt_where')
+
+    def xrt_set_reference(self, energy, reason='centred by hand'):
+        """After centring the XRT by hand on the beam at `energy` (true eV): store th/tth/camy as the reference."""
+        return self._basic('xrt_set_reference', energy, reason=reason)
+
+    def xrt_center(self, energy, move=True, camy=False):
+        """Centre the XRT on `energy` (true eV), relative to the reference (crystal, then camera arm, from below).
+        move=False prints the targets only. E.g. x.xrt_center(7122.5) for the XANES grid centre."""
+        return self._basic('xrt_center', energy, move=move, camy=camy)
+
+    def xrt_set_map(self, e0, px0, disp=0.05793, source=''):
+        """Store the pixel map E = e0 + disp (px - px0) for the present XRT position (Fe edge px -> 7111.2)."""
+        return self._basic('xrt_set_map', e0, px0, disp=disp, source=source)
+
+    def xrt_energy(self, px):
+        """True energy of XRT pixel(s) from the stored map (warns if the arm moved since)."""
+        return self._basic('xrt_energy', px)
+
+    def _basic(self, name, *a, **kw):
+        try:
+            from mfx.seeded_xas import basic
+            return getattr(basic, name)(self, *a, **kw)
+        except Exception as e:
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
 
     def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
                     check_beam=True):

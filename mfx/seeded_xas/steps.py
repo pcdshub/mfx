@@ -350,6 +350,10 @@ def _xrt_rbv(s: Session) -> Dict[str, Optional[float]]:
 
 
 def _xrt_park(s: Session, e_eV: float):
+    if getattr(s.profile, 'xrt_locked', False):
+        s.print(f"XRT locked (profile xrt_locked): not parked for {e_eV:.1f} eV; the arm stays where it is "
+                f"(x.profile_set(xrt_locked=False) to allow)")
+        return
     off = s.profile.xrt_crystal_offset_deg
     if s.dev.world is not None:
         s.dev.xrt.park(e_eV, off)

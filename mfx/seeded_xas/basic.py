@@ -124,6 +124,9 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
           + (f" (DCCM moves, offset {off:+.2f} eV)" if move_dccm else " (SET1 only)")
           + f"; sample {x.settings.sample}; beam {x.settings.beam_mode}; SET1 now {set1_0}")
     trk = None
+    if track and getattr(x.profile, 'xrt_locked', False):
+        print("basic XANES: XRT locked (profile xrt_locked): no XRT tracking, the arm stays put")
+        track = None
     if track:
         if track not in ('th', 'all', True):
             raise ValueError("track must be None, 'th' or 'all'")
@@ -189,7 +192,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
 
 
 def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None,
-            record=True, update_offset=True, backlash=1.0, check_beam=True):
+            record=True, update_offset=True, backlash=1.0, check_beam=True, min_contrast=1.2):
     """Overlap the seeded line with the DCCM: DCCM fixed, SET1 stepped from centre-half to centre+half (from below),
     a read_s channel-access mean of monitor / gas detector at each step, peak by the 3-point log-parabola around the
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
@@ -242,6 +245,14 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
         bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
         print(f"  SET1 {r:9.2f}   T {v:11.4g}   {bar}")
     peak, edge = None, False
+    # 12-06 run 56: DG1 read its pedestal the whole scan (no beam in the hutch) and the noise maximum was taken as
+    # the peak (seed_offset -17.1 eV). No peak without contrast: max / median of the ratio must exceed min_contrast.
+    med = np.nanmedian(t) if ok.any() else float('nan')
+    contrast = (np.nanmax(t) / med) if (ok.any() and med and med > 0) else float('nan')
+    if not (contrast >= min_contrast):
+        print(f"NO PEAK: contrast {contrast:.2f} < {min_contrast} (flat {mon_key}/GD: no beam on {mon_key}, or the "
+              f"seed is outside the window); seed_offset_eV and SET1 not changed")
+        ok = np.zeros_like(ok)
     if ok.sum() >= 3:
         i = int(np.nanargmax(t))
         if 0 < i < len(t) - 1 and np.all(t[i - 1:i + 2] > 0):
@@ -490,3 +501,114 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     if err is not None or not hasattr(x, 'log'):
         print(f"WARNING eLog/record note failed ({err!r}): {msg}")
     return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out))
+
+
+# ---------------------------------------------------------------------------
+# XRT spectrometer: reference position, centring at an energy, pixel -> energy map (PI 12-06)
+#
+# Reference = a position the operator centred by hand (spatially and spectrally) at a known energy. Any other
+# centre energy is reached by the park-formula *changes* from it (dth = f(E) - f(E_ref), dtth = 2 dth,
+# dcamy = -0.111 mm/keV dE), the same relative rule as basic_xanes(track='all'), which held the seeded spike at
+# px 547 +- 2 over 33 eV on 12-04 (run 13). The map E(px) = e0 + disp (px - px0) holds only at the geometry it
+# was measured at (stored with it); xrt_energy() warns when the arm has moved since.
+
+def _xrt_axes(x):
+    h = x.dev.xrt.hxrsss
+    return h, dict(th=float(h.th.position), tth=float(h.tth.position), camy=float(h.camy.position))
+
+
+def xrt_where(x, quiet=False):
+    """Present XRT axes; with a reference, the centre energy they correspond to; with a map, the map check."""
+    import numpy as np
+    p = x.profile
+    _, pos = _xrt_axes(x)
+    lines = [f"XRT now: th {pos['th']:.4f}  tth {pos['tth']:.4f}  camy {pos['camy']:.4f}"]
+    e_c = None
+    if p.xrt_ref_eV is not None:
+        # invert f(E) - f(E_ref) = th - th_ref near E_ref (f is smooth; 3 Newton steps)
+        e = float(p.xrt_ref_eV)
+        for _ in range(3):
+            g = _f_th(e) - _f_th(p.xrt_ref_eV) - (pos['th'] - p.xrt_ref_th)
+            e -= g / ((_f_th(e + 0.5) - _f_th(e - 0.5)) / 1.0)
+        e_c = e
+        tth_exp = p.xrt_ref_tth + 2 * (pos['th'] - p.xrt_ref_th)
+        lines.append(f"reference {p.xrt_ref_eV:.2f} eV at th {p.xrt_ref_th:.4f} tth {p.xrt_ref_tth:.4f}: centre now "
+                     f"~{e_c:.1f} eV (tth {'consistent' if abs(pos['tth'] - tth_exp) < 0.01 else 'OFF by %+.3f deg' % (pos['tth'] - tth_exp)})")
+    else:
+        lines.append("no reference: x.xrt_set_reference(E) after centring by hand")
+    if p.xrt_map_px0 is not None:
+        moved = max(abs(pos['th'] - p.xrt_map_th), abs(pos['tth'] - p.xrt_map_tth))
+        lines.append(f"map E = {p.xrt_map_e0:.2f} + {p.xrt_map_disp:.5f} (px - {p.xrt_map_px0:.1f}) eV, measured at th "
+                     f"{p.xrt_map_th:.4f} tth {p.xrt_map_tth:.4f}" + ('' if moved < 0.002 else
+                                                                 f"  !! ARM MOVED {moved:.4f} deg since: map invalid"))
+    if not quiet:
+        print('\n'.join(lines))
+    return dict(pos=pos, centre_eV=e_c, lines=lines)
+
+
+def xrt_set_reference(x, e_eV, reason='centred by hand'):
+    """Store the present XRT position as the reference: centred (spatially and spectrally) at e_eV (true eV)."""
+    _, pos = _xrt_axes(x)
+    x.profile_set(xrt_ref_eV=float(e_eV), xrt_ref_th=pos['th'], xrt_ref_tth=pos['tth'], xrt_ref_camy=pos['camy'])
+    msg = (f"XRT reference: {float(e_eV):.2f} eV at th {pos['th']:.4f}, tth {pos['tth']:.4f}, camy {pos['camy']:.4f} "
+           f"({reason})")
+    x.log(msg)
+    return pos
+
+
+def xrt_targets(x, e_eV):
+    """Axis targets that centre e_eV, relative to the reference (no motion)."""
+    p = x.profile
+    if p.xrt_ref_eV is None:
+        raise ValueError("no XRT reference: centre by hand, then x.xrt_set_reference(E)")
+    dth = _f_th(float(e_eV)) - _f_th(float(p.xrt_ref_eV))
+    return dict(th=p.xrt_ref_th + dth, tth=p.xrt_ref_tth + 2 * dth,
+                camy=p.xrt_ref_camy - 0.111 * (float(e_eV) - float(p.xrt_ref_eV)) / 1000.0)
+
+
+def xrt_center(x, e_eV, move=True, camy=False, backlash=0.05, timeout=120.0):
+    """Centre the XRT on e_eV (true eV) from the reference. Crystal first, then the camera arm; each from below
+    (backlash deg). camy=True also moves camera Y (the change is < 0.01 mm within +-50 eV, so off by default).
+    move=False only prints. Explicit operator call: allowed with xrt_locked (the lock stops automatic moves)."""
+    h, pos = _xrt_axes(x)
+    t = xrt_targets(x, e_eV)
+    print(f"XRT centre {float(e_eV):.2f} eV: th {pos['th']:.4f} -> {t['th']:.4f} ({t['th'] - pos['th']:+.4f}), "
+          f"tth {pos['tth']:.4f} -> {t['tth']:.4f} ({t['tth'] - pos['tth']:+.4f}), camy {pos['camy']:.4f} -> "
+          f"{t['camy']:.4f}{'' if camy else ' (not moved)'}")
+    if not move:
+        return t
+    for ax, key in ((h.th, 'th'), (h.tth, 'tth')) + (((h.camy, 'camy'),) if camy else ()):
+        b = backlash if key != 'camy' else 0.01
+        ax.move(t[key] - b, wait=True, timeout=timeout)
+        ax.move(t[key], wait=True, timeout=timeout)
+    _, now = _xrt_axes(x)
+    x.log(f"XRT centred for {float(e_eV):.2f} eV (from reference {x.profile.xrt_ref_eV:.2f}): th {now['th']:.4f}, "
+          f"tth {now['tth']:.4f}, camy {now['camy']:.4f}; the pixel map must be re-anchored at this position "
+          f"(x.xrt_set_map) unless it was measured here")
+    return now
+
+
+def xrt_set_map(x, e0_eV, px0, disp=0.05793, source=''):
+    """Store the pixel map E = e0 + disp (px - px0) for the PRESENT XRT position (e.g. Fe edge px = 7111.2 eV)."""
+    _, pos = _xrt_axes(x)
+    x.profile_set(xrt_map_e0=float(e0_eV), xrt_map_px0=float(px0), xrt_map_disp=float(disp),
+                  xrt_map_th=pos['th'], xrt_map_tth=pos['tth'])
+    x.log(f"XRT map: E = {float(e0_eV):.2f} + {float(disp):.5f} (px - {float(px0):.1f}) eV at th {pos['th']:.4f}, "
+          f"tth {pos['tth']:.4f} ({source}); AMI xrt_energy PARAMS e0={float(e0_eV)}, px0={float(px0)}, "
+          f"disp={float(disp)}, th0={pos['th']:.4f}")
+
+
+def xrt_energy(x, px):
+    """True energy of XRT pixel(s) from the stored map; warns if the arm moved since the map was measured."""
+    import numpy as np
+    p = x.profile
+    if p.xrt_map_px0 is None:
+        raise ValueError("no XRT map: x.xrt_set_map(e0, px0) at this position (Fe edge pixel = 7111.2 eV)")
+    _, pos = _xrt_axes(x)
+    moved = max(abs(pos['th'] - p.xrt_map_th), abs(pos['tth'] - p.xrt_map_tth))
+    e = p.xrt_map_e0 + p.xrt_map_disp * (np.asarray(px, float) - p.xrt_map_px0)
+    if moved >= 0.002:
+        print(f"WARNING XRT moved {moved:.4f} deg since the map was measured: energies below are NOT valid")
+    for a, b in zip(np.atleast_1d(px), np.atleast_1d(e)):
+        print(f"  px {float(a):7.1f} -> {float(b):.2f} eV")
+    return e
