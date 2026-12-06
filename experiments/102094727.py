@@ -416,6 +416,9 @@ class User:
             if dl is None:
                 return 'n/a (TEST id)'
             left = (dl - calib.to_local(now)).total_seconds() / 3600
+            if not calib.TIME_GUARDS:
+                return (f"{dl:%m-%d %H:%M} ({'passed' if left < 0 else '%.1f h left' % left}; time guards OFF: "
+                        f"information only, nothing is refused; beam {self.settings.beam_mode})")
             if left < 0:
                 return (f"\033[31m{dl:%H:%M} PASSED: SASE production for the rest of the shift (D31); beam "
                         f"{self.settings.beam_mode}\033[0m")
@@ -783,7 +786,8 @@ class User:
         except Exception as e:
             print(f"FAIL rowland_scan: {type(e).__name__}: {e}")
 
-    def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True):
+    def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
+                    check_beam=True):
         """The 51-point XANES grid with NO guards: any sample, beam mode or DCCM state. DCCM OUT: SET1 = E at
         each point (seeded: the seed crystal follows). DCCM IN: DCCM to E - DCCM offset and SET1 = DCCM + seed_offset_eV
         (seed_follow=True; False: SET1 = E), no subscan.
@@ -795,7 +799,7 @@ class User:
         try:
             from mfx.seeded_xas.basic import basic_xanes
             return basic_xanes(self, grid=grid, dwell=dwell, record=record, dccm=dccm, track=track, e_ref=e_ref,
-                               seed_follow=seed_follow)
+                               seed_follow=seed_follow, check_beam=check_beam)
         except Exception as e:
             print(f"FAIL basic_xanes: {type(e).__name__}: {e}")
 

@@ -56,8 +56,50 @@ class XrtTracker:
             st.wait(timeout=120.0)
 
 
+PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 0 OPEN, 1/2 CLOSED
+
+
+def beam_check(x, what='scan'):
+    """Before a recorded scan: the MFX pulse picker must read OPEN and the gas detector must show beam.
+    12-06 run 51: a full basic_xanes ran with the picker closed after a TFS stage move (TFS code closes it, D75).
+    Closed picker: asks 'open' (opens it with mfx_pulsepicker.open()), 'go' (scan anyway) or anything else (abort).
+    Returns True to go on."""
+    d, p = x.dev, x.profile
+    msgs = []
+    try:
+        blade = d.get(PICKER_BLADE_PV)
+    except Exception:
+        blade = None
+    closed = blade is not None and str(blade).strip().upper() not in ('0', '0.0', 'OPEN')
+    try:
+        gd = float(d.get(p.gas_detector_pv))
+    except Exception:
+        gd = float('nan')
+    if gd == gd and gd < p.gd_min_mJ:
+        msgs.append(f"gas detector {gd:.3f} mJ < {p.gd_min_mJ} mJ: no FEL beam")
+    if closed:
+        msgs.append(f"PULSE PICKER CLOSED ({PICKER_BLADE_PV} = {blade}); a TFS lens/stage move closes it (D75)")
+    if not msgs:
+        print(f"beam check: pulse picker {'OPEN' if blade is not None else 'unread'}, gas detector {gd:.3f} mJ")
+        return True
+    bar = '!' * 78
+    print(f"\033[1;31m{bar}\n" + '\n'.join('!!! ' + m for m in msgs) + f"\n{bar}\033[0m")
+    ask = getattr(x, '_ask', input)
+    ans = str(ask(f"{what}: type 'open' to open the pulse picker, 'go' to run anyway, Enter to abort: ")).strip().lower()
+    if ans == 'open' and closed:
+        try:
+            from mfx.db import mfx_pulsepicker
+            mfx_pulsepicker.open(wait=True)
+            print("pulse picker opened")
+            return True
+        except Exception as e:
+            print(f"FAIL opening the pulse picker: {e!r}")
+            return False
+    return ans in ('go', 'open')
+
+
 def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.0, dccm=None,
-                track=None, e_ref=None, seed_follow=True):
+                track=None, e_ref=None, seed_follow=True, check_beam=True):
     """dccm: None follows the DCCM state; True/False forces moving / not moving the DCCM.
     track: None/False = XRT parked (no tracking); 'th' = crystal angle follows the energy; 'all' = crystal,
     camera angle and camera Y follow. Relative to where the XRT is now, which must be set for e_ref
@@ -88,6 +130,9 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
         trk = XrtTracker(d.xrt, 'th' if track is True else track, grid[0] if e_ref is None else e_ref)
         print(f"XRT tracking '{trk.track}' from th {trk.th0:.4f} deg at {trk.e_ref:.1f} eV "
               f"({(_f_th(grid[-1]) - _f_th(grid[0])):+.3f} deg over the grid)")
+    if check_beam and record and not beam_check(x, 'basic_xanes'):
+        print("basic_xanes: not started (beam check)")
+        return None
     daq = DaqRun(d, d.clock, printer=print)
     rows, run, status = [], None, 'failed'
     try:
@@ -144,7 +189,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
 
 
 def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None,
-            record=True, update_offset=True, backlash=1.0):
+            record=True, update_offset=True, backlash=1.0, check_beam=True):
     """Overlap the seeded line with the DCCM: DCCM fixed, SET1 stepped from centre-half to centre+half (from below),
     a read_s channel-access mean of monitor / gas detector at each step, peak by the 3-point log-parabola around the
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
@@ -165,6 +210,9 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
     dccm = d.dccm_rbv_eV()[0]
     print(f"overlap: DCCM {dccm:.2f} eV fixed; SET1 {reqs[0]:.2f} -> {reqs[-1]:.2f} in {step:g} eV, {read_s:g} s each, "
           f"{mon_key} ({mon}) / GD")
+    if check_beam and not beam_check(x, 'overlap'):
+        print("overlap: not started (beam check)")
+        return None
     rows, times, run = [], [], None
     daq = DaqRun(d, d.clock, printer=print) if record else None
     try:
@@ -311,7 +359,7 @@ def _peak_fit(pos, val, frac=0.5):
 
 
 def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, motor=None, backlash=0.2,
-                 signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True):
+                 signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True, check_beam=True):
     """Rowland crystal pitch scan (C6 TILT by default), relative to the present position: centre +- half in step
     (approached from below, backlash first), dwell s of the AMI-exported Rowland ROI sum / DG1 at each point,
     peak by a quadratic fit over the points above half maximum, motor left at the peak (from below) or put back.
@@ -342,6 +390,17 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     print(f"rowland_scan: {mpv} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} ({len(pos)} points, {dwell:g} s each), "
           f"start {p0:.3f}; signal {'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}"
           f"{' / ' + dg1_pv if live and dg1_pv else ''}")
+    if not live:
+        print("\033[1;31m!!! no AMI export set: the scan records but cannot find the peak live (12-06 run 49).\n"
+              "!!! x.profile_set(ami_rowland_export='<prefix>:ana:rowland_align:data') from the PvExport labels of "
+              "mfx_rowland_align.fc\033[0m")
+        ask = getattr(x, '_ask', input)
+        if str(ask("rowland_scan without live signal? type 'go' to record anyway, Enter to stop: ")).strip().lower() != 'go':
+            print("rowland_scan: not started")
+            return None
+    if check_beam and not beam_check(x, 'rowland_scan'):
+        print("rowland_scan: not started (beam check)")
+        return None
     rows, run = [], None
     daq = DaqRun(d, d.clock, printer=print) if record else None
     if daq is not None:
