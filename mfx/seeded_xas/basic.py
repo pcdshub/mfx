@@ -267,6 +267,13 @@ def goto(x, e_eV, seed=True, backlash=1.0):
     return msg
 
 
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float('nan')
+
+
 def _peak_fit(pos, val, frac=0.5):
     """Peak of a scan: quadratic fit to the points >= frac x max around the maximum (contiguous); falls back to
     the argmax. Returns (peak, fwhm, edge, how)."""
@@ -304,7 +311,7 @@ def _peak_fit(pos, val, frac=0.5):
 
 
 def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, motor=None, backlash=0.2,
-                 roi_pv=None, dg1_pv=None, record=True, set_peak=True):
+                 signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True):
     """Rowland crystal pitch scan (C6 TILT by default), relative to the present position: centre +- half in step
     (approached from below, backlash first), dwell s of the AMI-exported Rowland ROI sum / DG1 at each point,
     peak by a quadratic fit over the points above half maximum, motor left at the peak (from below) or put back.
@@ -316,8 +323,13 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     from pcdsdevices.epics_motor import EpicsMotorInterface
     d, p = x.dev, x.profile
     mpv = motor or p.rowland_motors['tilt']
-    roi_pv = roi_pv or getattr(p, 'ami_rowland_roi_pv', None)
-    dg1_pv = dg1_pv or getattr(p, 'ami_rowland_dg1_pv', None)
+    # signal: 'roi' = the alignment box of mfx_rowland_align.fc (open in Y: all rows, cols 240-345; the line moves
+    # along Y with the pitch) or 'frame' = the whole filtered frame. Centroid row/col read at every point.
+    base = (export or getattr(p, 'ami_rowland_export', None) or '').rstrip(':')
+    name = {'roi': 'rowland_roi', 'frame': 'rowland_frame'}[signal]
+    roi_pv = roi_pv or (f"{base}:{name}" if base else (getattr(p, 'ami_rowland_roi_pv', None) if signal == 'roi' else None))
+    dg1_pv = dg1_pv or (f"{base}:rowland_dg1" if base else getattr(p, 'ami_rowland_dg1_pv', None))
+    row_pv, col_pv = (f"{base}:rowland_row", f"{base}:rowland_col") if base else (None, None)
     m = EpicsMotorInterface(mpv, name='rowland_scan_motor')
     m.wait_for_connection(timeout=5.0)
     p0 = float(m.position)
@@ -354,7 +366,10 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
                 time.sleep(dwell)
                 sig = nrm = v = float('nan')
                 n = 0
-            rows.append(dict(pos=q, rbv=float(m.position), value=v, roi=sig, dg1=nrm, n=n, t0=t0, t1=time.time()))
+            rr = _f(d.get(row_pv)) if row_pv else float('nan')
+            cc = _f(d.get(col_pv)) if col_pv else float('nan')
+            rows.append(dict(pos=q, rbv=float(m.position), value=v, roi=sig, dg1=nrm, n=n, row=rr, col=cc,
+                             t0=t0, t1=time.time()))
     except KeyboardInterrupt:
         print("ABORTED (Ctrl-C)")
     finally:
@@ -368,17 +383,18 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     for r in rows:
         v = r['value']
         bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
-        print(f"  pitch {r['pos']:8.3f}   {v:11.4g}   {bar}")
+        print(f"  pitch {r['pos']:8.3f}   {v:11.4g}   row {r['row']:6.1f} col {r['col']:6.1f}   {bar}")
     peak, fwhm, edge, how = _peak_fit([r['pos'] for r in rows], val) if live else (None, None, False, 'no signal')
     name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
     out = x.shift_dir / 'points' / f"rowland_scan_{name}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as f:
         wr = csv.writer(f)
-        wr.writerow(['point', 'pitch_sp', 'pitch_rbv', 'value', 'roi', 'dg1', 'n_signal', 't_dwell_start', 't_dwell_end',
-                     'motor'])
+        wr.writerow(['point', 'pitch_sp', 'pitch_rbv', 'value', 'signal', 'dg1', 'n_signal', 'centroid_row',
+                     'centroid_col', 't_dwell_start', 't_dwell_end', 'motor', 'signal_pv'])
         for i, r in enumerate(rows):
-            wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['t0'], r['t1'], mpv])
+            wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['row'], r['col'],
+                         r['t0'], r['t1'], mpv, roi_pv])
     target = peak if (peak is not None and set_peak and not edge) else p0
     m.mv(target - backlash, wait=True)
     m.mv(target, wait=True)
@@ -388,6 +404,14 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         msg = (f"rowland_scan {name}: peak {mpv} = {peak:.3f} ({how}; FWHM "
                f"{'%.3f' % fwhm if fwhm else '?'}){' AT THE SCAN EDGE: widen half= or move centre=' if edge else ''}; "
                f"motor {'at the peak' if target == peak else 'back at %.3f' % p0}")
+    if peak is not None and rows:
+        k = int(np.argmin([abs(r['pos'] - peak) for r in rows]))
+        rc = [(r['row'], r['col']) for r in rows if np.isfinite(r['value']) and r['value'] >= 0.5 * top]
+        if np.isfinite(rows[k]['row']):
+            msg += (f"; line centroid at the peak row {rows[k]['row']:.0f} col {rows[k]['col']:.0f}"
+                    + (f" (moved row {min(q[0] for q in rc):.0f}-{max(q[0] for q in rc):.0f}, col "
+                       f"{min(q[1] for q in rc):.0f}-{max(q[1] for q in rc):.0f} over the half-max points)" if rc else '')
+                    + "; set the production ROI around it")
     msg += f"; points {out}"
     if record and isinstance(run, int):
         msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out}")
@@ -395,8 +419,8 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         msg += "; WARNING DAQ run number not read: check the DAQ run table"
     else:
         msg += "; NOT recorded (record=False)"
-    table = '\n'.join(f"  pitch {r['pos']:8.3f}  {r['value']:11.4g}  roi {r['roi']:10.4g}  dg1 {r['dg1']:9.4g}"
-                      for r in rows)
+    table = '\n'.join(f"  pitch {r['pos']:8.3f}  {r['value']:11.4g}  {signal} {r['roi']:10.4g}  dg1 {r['dg1']:9.4g}"
+                      f"  row {r['row']:6.1f}  col {r['col']:6.1f}" for r in rows)
     note = f"{msg}\n{mpv} scan, {len(rows)} points, {dwell:g} s each, start {p0:.3f}\n{table}"
     # record + eLog (x.log posts with the current DAQ run = this scan's run, the run has ended)
     err = None

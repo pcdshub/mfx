@@ -771,9 +771,11 @@ class User:
     def rowland_scan(self, half=1.0, step=0.05, dwell=1.0, centre=None, record=True, set_peak=True, **kw):
         """Rowland C6 pitch scan around the present pitch (default +-1.0 deg in 0.05, 1 s per point, ~1.5 min),
         from below; reads the AMI exports of mfx_rowland_align.fc (ROI sum / DG1), fits the peak, leaves the
-        pitch there. One DAQ run + points CSV (offline: offline/rowland_scan_offline.py). Set the AMI PV names
-        once: x.profile_set(ami_rowland_roi_pv='<prefix>:ana:rowland_align:data:rowland_roi',
-        ami_rowland_dg1_pv='<prefix>:ana:rowland_align:data:rowland_dg1') (names on the PvExport node labels)."""
+        pitch there. One DAQ run + points CSV (offline: offline/rowland_scan_offline.py) + eLog note with the table.
+        signal='roi' (default): the alignment box of mfx_rowland_align.fc, open in Y (the line moves along Y with
+        the pitch); signal='frame': the whole filtered frame. Prints the line centroid row/col at every point.
+        Set the AMI export once: x.profile_set(ami_rowland_export='<prefix>:ana:rowland_align:data') (from the
+        PvExport node labels)."""
         try:
             from mfx.seeded_xas.basic import rowland_scan
             return rowland_scan(self, half=half, step=step, dwell=dwell, centre=centre, record=record,

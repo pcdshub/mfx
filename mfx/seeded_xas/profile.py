@@ -302,6 +302,7 @@ class AmiExports:
     ami_subscan_seq_pv: Optional[str] = None
     ami_subscan_dccm_pv: Optional[str] = None
     ami_subscan_ok_pv: Optional[str] = None
+    ami_rowland_export: Optional[str] = None   # e.g. '<prefix>:ana:rowland_align:data' (mfx_rowland_align.fc PvExport labels)
     ami_rowland_roi_pv: Optional[str] = None   # mfx_rowland_align.fc PvExport 'rowland_roi' (name from its label)
     ami_rowland_dg1_pv: Optional[str] = None   # mfx_rowland_align.fc PvExport 'rowland_dg1'
     ami_stale_s: float = 10.0                             # ASSUMED
