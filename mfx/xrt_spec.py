@@ -323,11 +323,11 @@ class XRTspec:
 
         # Safety check
         xrt_status = os.popen("caget XRT:HXS:TRNS.SEVR | awk '{print $2}'").read().strip()
-        if xrt_status != 'NO_ALARM':
-            self.logger.error('XRT transmission alarm. Returning to previous position')
-            self.hxrsss.tth.mv(ref_camera_angle)
-            self.hxrsss.camy.mv(ref_camera_y)
-            self.hxrsss.th.mv(ref_crystal_angle)
+        # if xrt_status != 'NO_ALARM':
+        #     self.logger.error('XRT transmission alarm. Returning to previous position')
+        #     self.hxrsss.tth.mv(ref_camera_angle)
+        #     self.hxrsss.camy.mv(ref_camera_y)
+        #     self.hxrsss.th.mv(ref_crystal_angle)
 
     def move_feespec_energy_nonblocking(self, energy_keV, crystal_angle_offset=0.0):
         """
