@@ -332,9 +332,14 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
           f"{' / ' + dg1_pv if live and dg1_pv else ''}")
     rows, run = [], None
     daq = DaqRun(d, d.clock, printer=print) if record else None
+    if daq is not None:
+        try:
+            run = daq.begin(True)          # one free-running, recorded run for the whole scan
+        except Exception as ex:
+            raise RuntimeError(f"DAQ run did not start ({type(ex).__name__}: {ex}); nothing moved. "
+                               f"Fix the DAQ or use record=False") from ex
+        print(f"rowland_scan: DAQ recording, run {run if run is not None else '?'}")
     try:
-        if daq is not None:
-            run = daq.begin(True)
         m.mv(pos[0] - backlash, wait=True)
         for q in pos:
             m.mv(q, wait=True)
@@ -386,5 +391,19 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     msg += f"; points {out}"
     if record and isinstance(run, int):
         msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out}")
-    x.log(msg)
+    elif record:
+        msg += "; WARNING DAQ run number not read: check the DAQ run table"
+    else:
+        msg += "; NOT recorded (record=False)"
+    table = '\n'.join(f"  pitch {r['pos']:8.3f}  {r['value']:11.4g}  roi {r['roi']:10.4g}  dg1 {r['dg1']:9.4g}"
+                      for r in rows)
+    note = f"{msg}\n{mpv} scan, {len(rows)} points, {dwell:g} s each, start {p0:.3f}\n{table}"
+    # record + eLog (x.log posts with the current DAQ run = this scan's run, the run has ended)
+    err = None
+    try:
+        x.log(note)
+    except Exception as ex:
+        err = ex
+    if err is not None or not hasattr(x, 'log'):
+        print(f"WARNING eLog/record note failed ({err!r}): {msg}")
     return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out))
