@@ -169,6 +169,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  goto       x.goto(E)  DCCM to E - offset, SET1 to DCCM + seed offset (true energy E)
  overlap    x.overlap(half=5, step=0.5)  SET1 scan over the fixed DCCM, sets SET1 to the peak
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
+ rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
  end        x.solvent_blank() x.acceptance(when='end') x.s4_dccm_foil(when='end') x.end_of_shift()
  lens A/B   x.lens_ab()  (withdrawn, D79: no prefocus)
@@ -766,6 +767,19 @@ class User:
                            record=record, update_offset=update_offset, backlash=backlash)
         except Exception as e:
             print(f"FAIL overlap: {type(e).__name__}: {e}")
+
+    def rowland_scan(self, half=1.0, step=0.05, dwell=1.0, centre=None, record=True, set_peak=True, **kw):
+        """Rowland C6 pitch scan around the present pitch (default +-1.0 deg in 0.05, 1 s per point, ~1.5 min),
+        from below; reads the AMI exports of mfx_rowland_align.fc (ROI sum / DG1), fits the peak, leaves the
+        pitch there. One DAQ run + points CSV (offline: offline/rowland_scan_offline.py). Set the AMI PV names
+        once: x.profile_set(ami_rowland_roi_pv='<prefix>:ana:rowland_align:data:rowland_roi',
+        ami_rowland_dg1_pv='<prefix>:ana:rowland_align:data:rowland_dg1') (names on the PvExport node labels)."""
+        try:
+            from mfx.seeded_xas.basic import rowland_scan
+            return rowland_scan(self, half=half, step=step, dwell=dwell, centre=centre, record=record,
+                                set_peak=set_peak, **kw)
+        except Exception as e:
+            print(f"FAIL rowland_scan: {type(e).__name__}: {e}")
 
     def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True):
         """The 51-point XANES grid with NO guards: any sample, beam mode or DCCM state. DCCM OUT: SET1 = E at

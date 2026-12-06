@@ -265,3 +265,126 @@ def goto(x, e_eV, seed=True, backlash=1.0):
         msg = f"goto {e_eV:.2f} eV: DCCM {st}, SET1 {s1:.2f}"
     print(msg)
     return msg
+
+
+def _peak_fit(pos, val, frac=0.5):
+    """Peak of a scan: quadratic fit to the points >= frac x max around the maximum (contiguous); falls back to
+    the argmax. Returns (peak, fwhm, edge, how)."""
+    import numpy as np
+    pos, val = np.asarray(pos, float), np.asarray(val, float)
+    ok = np.isfinite(val)
+    if ok.sum() < 3:
+        return None, None, False, 'too few points'
+    i = int(np.nanargmax(val))
+    top = val[i]
+    lo, hi = i, i
+    while lo > 0 and np.isfinite(val[lo - 1]) and val[lo - 1] >= frac * top:
+        lo -= 1
+    while hi < len(val) - 1 and np.isfinite(val[hi + 1]) and val[hi + 1] >= frac * top:
+        hi += 1
+    edge = i == 0 or i == len(val) - 1
+    # FWHM by linear interpolation of the half-maximum crossings
+    half = 0.5 * top
+    fw = None
+    try:
+        l = next(j for j in range(i, -1, -1) if val[j] < half)
+        r = next(j for j in range(i, len(val)) if val[j] < half)
+        xl = np.interp(half, [val[l], val[l + 1]], [pos[l], pos[l + 1]])
+        xr = np.interp(half, [val[r], val[r - 1]], [pos[r], pos[r - 1]])
+        fw = float(xr - xl)
+    except (StopIteration, IndexError):
+        pass
+    if hi - lo >= 2 and not edge:
+        c = np.polyfit(pos[lo:hi + 1], val[lo:hi + 1], 2)
+        if c[0] < 0:
+            p = -c[1] / (2 * c[0])
+            if pos[lo] <= p <= pos[hi]:
+                return float(p), fw, edge, f'quadratic over {hi - lo + 1} points >= {frac:g} x max'
+    return float(pos[i]), fw, edge, 'argmax'
+
+
+def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, motor=None, backlash=0.2,
+                 roi_pv=None, dg1_pv=None, record=True, set_peak=True):
+    """Rowland crystal pitch scan (C6 TILT by default), relative to the present position: centre +- half in step
+    (approached from below, backlash first), dwell s of the AMI-exported Rowland ROI sum / DG1 at each point,
+    peak by a quadratic fit over the points above half maximum, motor left at the peak (from below) or put back.
+    One free-running DAQ run (record=True) and a points CSV (points/rowland_scan_runNNNN.csv), so the scan can
+    also be analysed offline (offline/rowland_scan_offline.py). AMI: mfx_rowland_align.fc (its PvExport nodes
+    rowland_roi / rowland_dg1); the PV names are profile ami_rowland_roi_pv / ami_rowland_dg1_pv or roi_pv=/dg1_pv=.
+    Without them the scan still runs and records, and prints the offline command."""
+    import numpy as np
+    from pcdsdevices.epics_motor import EpicsMotorInterface
+    d, p = x.dev, x.profile
+    mpv = motor or p.rowland_motors['tilt']
+    roi_pv = roi_pv or getattr(p, 'ami_rowland_roi_pv', None)
+    dg1_pv = dg1_pv or getattr(p, 'ami_rowland_dg1_pv', None)
+    m = EpicsMotorInterface(mpv, name='rowland_scan_motor')
+    m.wait_for_connection(timeout=5.0)
+    p0 = float(m.position)
+    c = p0 if centre is None else float(centre)
+    pos = list(np.round(np.arange(c - half, c + half + 1e-9, step), 4))
+    lo_lim, hi_lim = m.limits if hasattr(m, 'limits') else (0, 0)
+    if lo_lim < hi_lim and (pos[0] - backlash < lo_lim or pos[-1] > hi_lim):
+        raise ValueError(f"scan {pos[0] - backlash:.3f}..{pos[-1]:.3f} outside the soft limits {lo_lim}..{hi_lim}")
+    live = bool(roi_pv)
+    print(f"rowland_scan: {mpv} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} ({len(pos)} points, {dwell:g} s each), "
+          f"start {p0:.3f}; signal {'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}"
+          f"{' / ' + dg1_pv if live and dg1_pv else ''}")
+    rows, run = [], None
+    daq = DaqRun(d, d.clock, printer=print) if record else None
+    try:
+        if daq is not None:
+            run = daq.begin(True)
+        m.mv(pos[0] - backlash, wait=True)
+        for q in pos:
+            m.mv(q, wait=True)
+            time.sleep(settle)
+            t0 = time.time()
+            if live:
+                rd = d.read_mean(roi_pv, dg1_pv, dwell) if dg1_pv else d.read_mean(roi_pv, None, dwell)
+                sig, nrm = rd.get('signal'), rd.get('norm')
+                v = (sig / nrm) if (dg1_pv and nrm and np.isfinite(nrm) and nrm > 0) else sig
+                n = rd.get('n_signal')
+            else:
+                time.sleep(dwell)
+                sig = nrm = v = float('nan')
+                n = 0
+            rows.append(dict(pos=q, rbv=float(m.position), value=v, roi=sig, dg1=nrm, n=n, t0=t0, t1=time.time()))
+    except KeyboardInterrupt:
+        print("ABORTED (Ctrl-C)")
+    finally:
+        if daq is not None:
+            try:
+                daq.end()
+            except Exception as ex:
+                print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
+    val = np.array([r['value'] for r in rows], float)
+    top = np.nanmax(val) if np.isfinite(val).any() else float('nan')
+    for r in rows:
+        v = r['value']
+        bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
+        print(f"  pitch {r['pos']:8.3f}   {v:11.4g}   {bar}")
+    peak, fwhm, edge, how = _peak_fit([r['pos'] for r in rows], val) if live else (None, None, False, 'no signal')
+    name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
+    out = x.shift_dir / 'points' / f"rowland_scan_{name}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w', newline='') as f:
+        wr = csv.writer(f)
+        wr.writerow(['point', 'pitch_sp', 'pitch_rbv', 'value', 'roi', 'dg1', 'n_signal', 't_dwell_start', 't_dwell_end',
+                     'motor'])
+        for i, r in enumerate(rows):
+            wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['t0'], r['t1'], mpv])
+    target = peak if (peak is not None and set_peak and not edge) else p0
+    m.mv(target - backlash, wait=True)
+    m.mv(target, wait=True)
+    if peak is None:
+        msg = f"rowland_scan {name}: no live peak ({how}); motor back at {p0:.3f}"
+    else:
+        msg = (f"rowland_scan {name}: peak {mpv} = {peak:.3f} ({how}; FWHM "
+               f"{'%.3f' % fwhm if fwhm else '?'}){' AT THE SCAN EDGE: widen half= or move centre=' if edge else ''}; "
+               f"motor {'at the peak' if target == peak else 'back at %.3f' % p0}")
+    msg += f"; points {out}"
+    if record and isinstance(run, int):
+        msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out}")
+    x.log(msg)
+    return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out))
