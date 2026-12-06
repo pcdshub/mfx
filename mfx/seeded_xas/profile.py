@@ -194,7 +194,7 @@ class XRTProfile:
     xrt_foil_out_position: Optional[Union[float, str]] = 0.0   # deg, STEP:XRT1:446 = no foil (PI 12-04)
     xrt_foil_location: str = 'branch'                     # DECIDED (D72); record only
     xrt_park_eV: float = 7122.5                           # ASSUMED
-    xrt_crystal_offset_deg: float = -1.88                 # PI 12-04: better centring when scanning
+    xrt_crystal_offset_deg: float = -1.84                 # PI 12-06: XRT GUI at a DCCM-calibrated energy, crystal angle difference (12-04: -1.88)
     xrt_window_eV: Tuple[float, float] = (7085.0, 7160.0)  # DECIDED (D29)
     xrt_sevr_pv: str = 'XRT:HXS:TRNS.SEVR'
 

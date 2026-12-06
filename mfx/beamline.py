@@ -157,8 +157,8 @@ with safe_load('DCCM'):
     dccm = DCCM('SP1L0:DCCM', name='DCCM', hutch='MFX')
 
 with safe_load('Notch_Scan'):
-    from mfx.notch_scan import *
-    notch = NotchScan()
+    from mfx.notch_scan import NotchScan
+    notch = NotchScan(dccm=dccm)       # the DCCM above, not a second instance
 
 with safe_load('Compact_Spectrometer'):
     from mfx.vonhamos import DeterministicVonHamos6Crystal
@@ -318,7 +318,7 @@ def mfx_reload(module_name):
 
     if module_name == 'mfx.notch_scan':
         from mfx.notch_scan import NotchScan
-        notch = NotchScan()
+        notch = NotchScan(dccm=globals().get('dccm'))   # dccm is a local name further down this function
 
     if module_name == 'mfx.dccm':
         from mfx.dccm import DCCM

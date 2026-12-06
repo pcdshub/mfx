@@ -88,15 +88,20 @@ class NotchScan:
     vernier : Energy fine control
     """
 
-    def __init__(self):
+    def __init__(self, dccm=None):
         """
         Initialize NotchScan controller.
 
-        Creates DCCM device and sets up energy control interfaces.
+        Parameters
+        ----------
+        dccm : DCCM, optional
+            The beamline DCCM (mfx.beamline passes its `dccm`, so there is one
+            DCCM object per session). None: create one.
         """
-        from mfx.dccm import DCCM
-
-        self.dccm = DCCM('SP1L0:DCCM', name='dccm', hutch='MFX')
+        if dccm is None:
+            from mfx.dccm import DCCM
+            dccm = DCCM('SP1L0:DCCM', name='DCCM', hutch='MFX')
+        self.dccm = dccm
         self.th1 = self.dccm.th1
         self.th2 = self.dccm.th2
 
@@ -605,7 +610,3 @@ class NotchScan:
 
         logger.info(proc)
         os.system(proc[0])
-
-
-# Convenience instance for direct import
-notch = NotchScan()
