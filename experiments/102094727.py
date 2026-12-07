@@ -171,6 +171,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
  rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
+            x.xrt_foil_scan()  Fe foil out/in fine scan on the XRT (DCCM in; OK during a hutch access)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
  end        x.solvent_blank() x.acceptance(when='end') x.s4_dccm_foil(when='end') x.end_of_shift()
  lens A/B   x.lens_ab()  (withdrawn, D79: no prefocus)
@@ -808,6 +809,12 @@ class User:
     def xrt_energy(self, px):
         """True energy of XRT pixel(s) from the stored map (warns if the arm moved since)."""
         return self._basic('xrt_energy', px)
+
+    def xrt_foil_scan(self, grid=None, dwell=2.0):
+        """XRT Fe-foil fine scan (DCCM IN; fine during a hutch access): foil OUT run then foil IN run on the same
+        grid (default 7100-7125 eV, 0.5 eV, 2 s, ~5 min each), foil back out. Gives the DCCM offset and the XRT
+        pixel map offline (offline/xrt_foil_fine.py)."""
+        return self._basic('xrt_foil_scan', grid=grid, dwell=dwell)
 
     def _basic(self, name, *a, **kw):
         try:

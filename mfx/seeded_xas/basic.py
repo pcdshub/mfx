@@ -612,3 +612,50 @@ def xrt_energy(x, px):
     for a, b in zip(np.atleast_1d(px), np.atleast_1d(e)):
         print(f"  px {float(a):7.1f} -> {float(b):.2f} eV")
     return e
+
+
+def _xrt_filter(x, pos, timeout=60.0):
+    """Move the XRT filter wheel (STEP:XRT1:446, deg) and wait."""
+    from pcdsdevices.epics_motor import EpicsMotorInterface
+    if x.dev.world is not None:
+        x.dev.world.put(x.profile.xrt_filter_motor + ':MOTR', float(pos))
+        return
+    m = EpicsMotorInterface(x.profile.xrt_filter_motor + ':MOTR', name='xrt_filter_wheel')
+    m.wait_for_connection(timeout=5.0)
+    m.mv(float(pos), wait=True, timeout=timeout)
+    print(f"XRT filter wheel at {m.position:.2f} deg")
+
+
+def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False):
+    """XRT Fe-foil fine scan, DCCM IN, mono beam on the XRT (usable during a hutch access: the XRT is upstream of
+    the hutch, so the MFX pulse picker / stopper may be closed; the beam check is off by default).
+    One basic_xanes run per foil state on the same grid (default 7100-7125 eV in 0.5 eV, 51 points, 2 s: ~5 min
+    each, under the 9 min DAQ limit): foil OUT (reference) then foil IN, then the foil goes back OUT.
+    The XRT is not moved (locked). Offline: offline/xrt_foil_fine.py --out <run> --in <run> gives the Fe edge
+    on dccm_E_plc (-> DCCM offset) and the XRT pixel map at this XRT position (-> x.xrt_set_map)."""
+    import numpy as np
+    p = x.profile
+    if x.dev.dccm_state() != 'IN':
+        raise RuntimeError("xrt_foil_scan needs the DCCM IN (mono line on the XRT)")
+    g = [float(e) for e in (np.arange(7100.0, 7125.01, 0.5) if grid is None else grid)]
+    pos = {'out': p.xrt_foil_out_position, 'in': p.xrt_fe_foil_position}
+    runs = {}
+    try:
+        for state in order:
+            print(f"--- XRT Fe foil {state.upper()} ---")
+            _xrt_filter(x, pos[state])
+            r = basic_xanes(x, grid=g, dwell=dwell, check_beam=check_beam) or {}
+            runs[state] = r.get('run')
+            if r.get('status') != 'complete':
+                print(f"STOP: foil {state} run {r.get('run')} {r.get('status')}")
+                break
+    finally:
+        try:
+            _xrt_filter(x, pos['out'])
+        except Exception as ex:
+            print(f"WARNING XRT foil not taken out ({ex!r}): move STEP:XRT1:446 to {pos['out']} by hand")
+    cmd = (f"python offline/xrt_foil_fine.py --out {runs.get('out')} --in {runs.get('in')}"
+           if runs.get('out') and runs.get('in') else 'incomplete')
+    x.log(f"XRT Fe-foil fine scan {g[0]:.1f}-{g[-1]:.1f} eV ({len(g)} points, {dwell:g} s): foil out run "
+          f"{runs.get('out')}, foil in run {runs.get('in')}; XRT th {x.dev.xrt.hxrsss.th.position:.4f}; analysis: {cmd}")
+    return runs
