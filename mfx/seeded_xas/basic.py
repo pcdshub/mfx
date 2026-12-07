@@ -659,3 +659,45 @@ def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False
     x.log(f"XRT Fe-foil fine scan {g[0]:.1f}-{g[-1]:.1f} eV ({len(g)} points, {dwell:g} s): foil out run "
           f"{runs.get('out')}, foil in run {runs.get('in')}; XRT th {x.dev.xrt.hxrsss.th.position:.4f}; analysis: {cmd}")
     return runs
+
+
+def fine_grids():
+    """Ferricyanide fine grids (true eV; 12-04 smalldata: pre-edge ~7113, rising edge 7117-7124, half height
+    7126.3, white line 7131.0, minimum ~7137). A and B overlap at 7120-7125 eV for merging; 0.5 eV steps (the
+    Si(111) DCCM band is ~1 eV). Each run is < 6 min at 4 s, under the 9 min DAQ limit."""
+    import numpy as np
+    fa = [7100.0, 7104.0, 7107.0] + [float(e) for e in np.round(np.arange(7108.0, 7125.01, 0.5), 2)]
+    fb = [float(e) for e in np.round(np.arange(7120.0, 7138.01, 0.5), 2)] + [7140.0, 7143.0, 7146.0, 7150.0,
+                                                                          7155.0, 7160.0]
+    return {'A': fa, 'B': fb}
+
+
+def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=None):
+    """Fine XANES loop: for each cycle, for grid A then B: x.goto(e_overlap) + x.overlap(read_s=3) (re-peaks the
+    seed), then basic_xanes(grid, dwell). Stops on Ctrl-C, on an overlap with no peak, or on a scan that is not
+    complete. One eLog line per scan and a summary at the end. Returns the list of (cycle, grid, run, status)."""
+    gr = grids or fine_grids()
+    done = []
+    n_pts = {k: len(v) for k, v in gr.items()}
+    print(f"fine XANES: {cycles} cycles x grids {', '.join(f'{k} ({n} pts)' for k, n in n_pts.items())}, {dwell:g} s; "
+          f"~{sum(n_pts.values()) * (dwell + 4.0) / 60 + (2 if overlap else 0):.0f} min per cycle; Ctrl-C to stop")
+    try:
+        for c in range(int(cycles)):
+            for name, g in gr.items():
+                if overlap:
+                    goto(x, e_overlap)
+                    ov = globals()['overlap'](x, read_s=3.0)
+                    if not ov or ov.get('peak_set1_eV') is None:
+                        print(f"STOP: overlap before cycle {c} grid {name} found no peak (DG1 beam? seeding?)")
+                        raise StopIteration
+                r = basic_xanes(x, grid=g, dwell=dwell) or {}
+                done.append((c, name, r.get('run'), r.get('status')))
+                x.log(f"fine XANES cycle {c} grid {name}: run {r.get('run')} {r.get('status')}")
+                if r.get('status') != 'complete':
+                    print(f"STOP: cycle {c} grid {name}: {r.get('status')}")
+                    raise StopIteration
+    except (KeyboardInterrupt, StopIteration):
+        pass
+    runs = ', '.join(f"{c}{n}:{rn}" for c, n, rn, st in done)
+    x.log(f"fine XANES summary: {len(done)} scans ({runs or 'none'})")
+    return done

@@ -170,6 +170,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  overlap    x.overlap(half=5, step=0.5)  SET1 scan over the fixed DCCM, sets SET1 to the peak
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
  rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
+ fine       x.fine_xanes(cycles=6, dwell=4.0)  ferricyanide A/B fine grids, overlap before each scan
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
             x.xrt_foil_scan()  Fe foil out/in fine scan on the XRT (DCCM in; OK during a hutch access)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
@@ -809,6 +810,12 @@ class User:
     def xrt_energy(self, px):
         """True energy of XRT pixel(s) from the stored map (warns if the arm moved since)."""
         return self._basic('xrt_energy', px)
+
+    def fine_xanes(self, cycles=6, dwell=4.0, overlap=True):
+        """Ferricyanide fine XANES loop: per cycle, grid A (7100-7125, 0.5 eV in 7108-7125, 38 pts) then grid B
+        (7120-7138 at 0.5 eV + post-edge to 7160, 43 pts), each after x.goto(7120) + x.overlap(read_s=3).
+        ~13 min per cycle; stops on Ctrl-C, an overlap with no peak, or an incomplete scan."""
+        return self._basic('fine_xanes', cycles=cycles, dwell=dwell, overlap=overlap)
 
     def xrt_foil_scan(self, grid=None, dwell=2.0):
         """XRT Fe-foil fine scan (DCCM IN; fine during a hutch access): foil OUT run then foil IN run on the same
