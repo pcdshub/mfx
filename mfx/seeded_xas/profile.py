@@ -234,6 +234,14 @@ class Optics:
     tfs_track_csv: str = 'reference/lens_plan_tracks.csv'  # scenario B
     tfs_track: Tuple[Tuple[float, float], ...] = _TRACK_B
     tfs_model_t: float = 0.196
+    # TFS focus tracking in basic_xanes (12-06: not tracked; shift 3 attempts it). The anchor is this shift's
+    # measured best focus on the sample, (energy_eV, stage_mm), set with x.tfs_anchor(); the stage follows
+    # tfs_track shifted to pass through it. No anchor -> no tracking. Never carried over between shifts.
+    tfs_focus_anchor: Optional[Tuple[float, float]] = None
+    tfs_track_scans: bool = False          # default for basic_xanes(tfs=None); x.profile_set(tfs_track_scans=True)
+    tfs_track_deadband_mm: float = 2.0     # move only when the target is this far from the stage (2 mm ~ 0.5 um)
+    tfs_track_backlash_mm: float = 1.0     # every stage move ends upward (from below)
+    tfs_stage_range_mm: Tuple[float, float] = (2.0, 296.0)   # usable travel (archive 0-298.7 mm, 2-3 mm margin)
     att_mfx: str = 'att'                                  # happi mfx_attenuator
     att_mfx_rdes_pv: str = 'MFX:ATT:COM:R_DES'            # requested transmission (S3 watch)
     att_blade11_pv: str = 'MFX:ATT:11'                    # TFS PLC interlock blade

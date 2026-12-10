@@ -168,9 +168,11 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  SEER       x.seer_check() x.seer_save(tag) x.seer_restore(tag)
  goto       x.goto(E)  DCCM to E - offset, SET1 to DCCM + seed offset (true energy E)
  overlap    x.overlap(half=5, step=0.5)  SET1 scan over the fixed DCCM, sets SET1 to the peak
- basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all')  51 points, no guards, DCCM in or out
+ basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all', tfs=None|True|False)  51 points, no guards, DCCM in or out
  rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
- fine       x.fine_xanes(cycles=6, dwell=4.0)  ferricyanide A/B fine grids, overlap before each scan
+ sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
+ fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
+ TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
             x.xrt_foil_scan()  Fe foil out/in fine scan on the XRT (DCCM in; OK during a hutch access)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
@@ -811,11 +813,26 @@ class User:
         """True energy of XRT pixel(s) from the stored map (warns if the arm moved since)."""
         return self._basic('xrt_energy', px)
 
-    def fine_xanes(self, cycles=6, dwell=4.0, overlap=True):
+    def sample_change(self, name, emit_eV=None, rowland=True, half=0.5, step=0.025):
+        """After a new sample goes in: set it, go to strong K-alpha emission (ferricyanide 7131, ip_foil 7135),
+        fine Rowland pitch scan (peak set; recorded; eLog), then x.goto(7120) + x.overlap. Needs the AMI export
+        of mfx_jet_min.fc: x.profile_set(ami_rowland_export='<prefix>:ana:jet_min:data')."""
+        return self._basic('sample_change', name, emit_eV=emit_eV, rowland=rowland, half=half, step=step)
+
+    def fine_xanes(self, cycles=6, dwell=4.0, overlap=True, tfs=None):
         """Ferricyanide fine XANES loop: per cycle, grid A (7100-7125, 0.5 eV in 7108-7125, 38 pts) then grid B
         (7120-7138 at 0.5 eV + post-edge to 7160, 43 pts), each after x.goto(7120) + x.overlap(read_s=3).
         ~13 min per cycle; stops on Ctrl-C, an overlap with no peak, or an incomplete scan."""
-        return self._basic('fine_xanes', cycles=cycles, dwell=dwell, overlap=overlap)
+        return self._basic('fine_xanes', cycles=cycles, dwell=dwell, overlap=overlap, tfs=tfs)
+
+    def tfs_anchor(self, e_eV, z_mm=None):
+        """Record this shift's best focus on the sample (focus scan at e_eV; z_mm None = stage now). Needed for
+        TFS tracking (basic_xanes/fine_xanes tfs=True). Prints the track over 7085-7160 eV."""
+        return self._basic('tfs_anchor', e_eV, z_mm=z_mm)
+
+    def tfs_where(self, e_eV=None):
+        """TFS stage now, the tracked target at e_eV (default SET1) and the expected beam FWHM."""
+        return self._basic('tfs_where', e_eV)
 
     def xrt_foil_scan(self, grid=None, dwell=2.0):
         """XRT Fe-foil fine scan (DCCM IN; fine during a hutch access): foil OUT run then foil IN run on the same
@@ -831,7 +848,7 @@ class User:
             print(f"FAIL {name}: {type(e).__name__}: {e}")
 
     def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
-                    check_beam=True):
+                    check_beam=True, tfs=None):
         """The 51-point XANES grid with NO guards: any sample, beam mode or DCCM state. DCCM OUT: SET1 = E at
         each point (seeded: the seed crystal follows). DCCM IN: DCCM to E - DCCM offset and SET1 = DCCM + seed_offset_eV
         (seed_follow=True; False: SET1 = E), no subscan.
@@ -839,11 +856,12 @@ class User:
         restores SET1. grid= any list of eV; dccm=True/False forces moving the DCCM or not.
         track=None: XRT parked; track='th': XRT crystal angle follows the energy; track='all': crystal, camera
         angle and camera Y follow. Relative to the present XRT position, set for e_ref (default first point);
-        the XRT returns to its start at the end."""
+        the XRT returns to its start at the end.
+        tfs=True: the TFS stage keeps the focus on the sample (x.tfs_anchor first); None: profile tfs_track_scans."""
         try:
             from mfx.seeded_xas.basic import basic_xanes
             return basic_xanes(self, grid=grid, dwell=dwell, record=record, dccm=dccm, track=track, e_ref=e_ref,
-                               seed_follow=seed_follow, check_beam=check_beam)
+                               seed_follow=seed_follow, check_beam=check_beam, tfs=tfs)
         except Exception as e:
             print(f"FAIL basic_xanes: {type(e).__name__}: {e}")
 

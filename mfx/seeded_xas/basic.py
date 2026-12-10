@@ -59,6 +59,111 @@ class XrtTracker:
 PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 0 OPEN, 1/2 CLOSED
 
 
+def tfs_target(profile, e_eV, anchor=None):
+    """TFS stage z (mm) that keeps the focus on the sample at e_eV: the model track (profile.tfs_track, lenses
+    4, 5, 6, no prefocus, about -1.25 mm/eV) shifted to pass through the measured anchor (E, z)."""
+    from .profile import tfs_model_z
+    a = anchor or getattr(profile, 'tfs_focus_anchor', None)
+    if not a:
+        raise ValueError("no TFS focus anchor this shift: focus scan on the sample, then x.tfs_anchor(E, z)")
+    e0, z0 = float(a[0]), float(a[1])
+    return z0 + tfs_model_z(profile, e_eV) - tfs_model_z(profile, e0)
+
+
+def defocus_um(dz_mm, w0_um=2.0, conv_mrad=0.175):
+    """Expected FWHM (um) at dz_mm from the focus (12-06 report 3.1: 0.15-0.20 mrad convergence, ~2 um waist)."""
+    return (w0_um ** 2 + (conv_mrad * dz_mm) ** 2) ** 0.5
+
+
+class TfsTracker:
+    """Moves the TFS translation stage with the energy during a scan (lenses never move). A move happens only
+    when the target is more than deadband from the last setpoint; every move ends upward (from below). After a
+    move: if the pulse picker reads closed it is reopened (it was open at the scan start), and if the MFX
+    transmission is below att_mfx_open_min the scan waits for the TFS PLC to clear blade 11 (no attenuator
+    is ever written). The stage goes back to its start position at the end."""
+
+    def __init__(self, d, profile, grid, anchor=None):
+        self.d, self.p = d, profile
+        self.stage = d.tfs.translation
+        self.anchor = anchor or profile.tfs_focus_anchor
+        self.dead = float(profile.tfs_track_deadband_mm)
+        self.back = float(profile.tfs_track_backlash_mm)
+        self.z0 = float(self.stage.position)
+        self.targets = [tfs_target(profile, e, self.anchor) for e in grid]
+        lo, hi = profile.tfs_stage_range_mm
+        bad = [(e, z) for e, z in zip(grid, self.targets) if not (lo + self.back <= z <= hi)]
+        if bad:
+            raise ValueError(f"TFS track leaves the stage range {lo}-{hi} mm: "
+                             + ', '.join(f"{e:.1f} eV -> {z:.1f} mm" for e, z in bad[:4]))
+        self.last = None
+        self.n_moves = 0
+        self.events = []
+
+    def plan(self):
+        n, last = 0, self.z0
+        for z in self.targets:
+            if abs(z - last) > self.dead:
+                n, last = n + 1, z
+        return n
+
+    def _mv(self, z):
+        self.stage.mv(float(z), wait=True, timeout=60)
+
+    def goto(self, e_eV, i):
+        zt = self.targets[i]
+        ref = self.z0 if self.last is None else self.last
+        if self.last is not None and abs(zt - ref) <= self.dead:
+            return self.last
+        if self.last is None and abs(zt - self.z0) <= 0.05:
+            self.last = self.z0
+            return self.last
+        cur = float(self.stage.position)
+        if not (cur < zt - 1e-3):
+            self._mv(zt - self.back)                 # from below
+        self._mv(zt)
+        self.last = zt
+        self.n_moves += 1
+        self._after_move(e_eV, zt)
+        return zt
+
+    def _after_move(self, e_eV, zt):
+        d, p = self.d, self.p
+        try:
+            st = d.pp_state()
+        except Exception:
+            st = None
+        if st is not None and st.upper() != 'OPEN':
+            ok = d.pp_open(who='basic_xanes TFS tracking')
+            self.events.append(f"{e_eV:.1f} eV z {zt:.1f}: pulse picker read {st}, reopened {'OK' if ok else 'FAILED'}")
+            print(f"\n\033[1;31mTFS tracking: pulse picker read {st} after the stage move; "
+                  f"{'reopened' if ok else 'COULD NOT REOPEN: check the picker screen'}\033[0m")
+        try:
+            t = float(d.att_T())
+        except Exception:
+            return
+        if t < p.att_mfx_open_min:
+            t_end = time.time() + float(p.att_blade11_clear_s)
+            while time.time() < t_end:
+                time.sleep(0.2)
+                try:
+                    t = float(d.att_T())
+                except Exception:
+                    break
+                if t >= p.att_mfx_open_min:
+                    break
+            self.events.append(f"{e_eV:.1f} eV z {zt:.1f}: transmission {t:.3f} after the move")
+            if t < p.att_mfx_open_min:
+                print(f"\n\033[1;31mTFS tracking: MFX transmission {t:.3f} after the stage move "
+                      f"(blade 11?): not changed by the scan; check the TFS PLC\033[0m")
+
+    def restore(self):
+        cur = float(self.stage.position)
+        if abs(cur - self.z0) > 0.01:
+            if not (cur < self.z0 - 1e-3):
+                self._mv(self.z0 - self.back)
+            self._mv(self.z0)
+
+
 def beam_check(x, what='scan'):
     """Before a recorded scan: the MFX pulse picker must read OPEN and the gas detector must show beam.
     12-06 run 51: a full basic_xanes ran with the picker closed after a TFS stage move (TFS code closes it, D75).
@@ -99,11 +204,13 @@ def beam_check(x, what='scan'):
 
 
 def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.0, dccm=None,
-                track=None, e_ref=None, seed_follow=True, check_beam=True):
+                track=None, e_ref=None, seed_follow=True, check_beam=True, tfs=None):
     """dccm: None follows the DCCM state; True/False forces moving / not moving the DCCM.
     track: None/False = XRT parked (no tracking); 'th' = crystal angle follows the energy; 'all' = crystal,
     camera angle and camera Y follow. Relative to where the XRT is now, which must be set for e_ref
-    (default: the first grid energy). The XRT goes back to its start position at the end."""
+    (default: the first grid energy). The XRT goes back to its start position at the end.
+    tfs: None = profile.tfs_track_scans; True = the TFS stage keeps the focus on the sample (needs this shift's
+    x.tfs_anchor(E, z)); False = stage fixed. The stage goes back to its start position at the end."""
     d = x.dev
     grid = [float(e) for e in (d29_grid() if grid is None else grid)]
     st = d.dccm_state()
@@ -133,6 +240,25 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
         trk = XrtTracker(d.xrt, 'th' if track is True else track, grid[0] if e_ref is None else e_ref)
         print(f"XRT tracking '{trk.track}' from th {trk.th0:.4f} deg at {trk.e_ref:.1f} eV "
               f"({(_f_th(grid[-1]) - _f_th(grid[0])):+.3f} deg over the grid)")
+    tt = None
+    if tfs is None:
+        tfs = bool(getattr(x.profile, 'tfs_track_scans', False))
+    if tfs:
+        tt = TfsTracker(d, x.profile, grid)
+        zs = tt.targets
+        print(f"TFS tracking: stage {zs[0]:.1f} -> {zs[-1]:.1f} mm over the grid (anchor "
+              f"{tt.anchor[0]:.1f} eV at {tt.anchor[1]:.1f} mm; now {tt.z0:.1f} mm), about {tt.plan()} moves "
+              f"(deadband {tt.dead:g} mm, from below)")
+    else:
+        a = getattr(x.profile, 'tfs_focus_anchor', None)
+        if a:
+            zt = [tfs_target(x.profile, e, a) for e in (grid[0], grid[-1])]
+            try:
+                z = float(d.tfs.translation.position)
+                print(f"TFS fixed at {z:.1f} mm: expected beam {defocus_um(z - zt[0]):.0f} um at {grid[0]:.0f} eV, "
+                      f"{defocus_um(z - zt[-1]):.0f} um at {grid[-1]:.0f} eV (tfs=True to track)")
+            except Exception:
+                pass
     if check_beam and record and not beam_check(x, 'basic_xanes'):
         print("basic_xanes: not started (beam check)")
         return None
@@ -142,21 +268,43 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
         run = daq.begin(record)
         vr.write((grid[0] - off + so if move_dccm else grid[0]) - approach_eV, settle_s=0.0)
         last_sp = None
+        mon_pv = x.profile.throughput_monitors.get(x.settings.tput_mon or x.profile.throughput_default)
+        t_scan0 = time.time()
+        print(f"  {'pt':>7}  {'E (eV)':>8}  {'DCCM rbv':>8}  {'SET1':>8}  {'DG1/GD':>8}  {'GD mJ':>6}  {'s/pt':>5}  ETA",
+              flush=True)
         for i, e in enumerate(grid):
+            print(f"  {i + 1:3d}/{len(grid):<3d}  {e:8.2f}  moving ...", end='\r', flush=True)
             m = dccm_from_below(d, e - off, back=approach_eV, last=last_sp) if move_dccm else {}
             last_sp = e - off
             e_set1 = (e - off + so) if move_dccm else e
             th = trk.goto(e) if trk else ''
+            tz = tt.goto(e, i) if tt else ''
 
             w = vr.write(e_set1, settle_s=settle)
             t0 = time.time()
-            time.sleep(dwell)
+            rd = {}
+            try:                                   # dwell = a live CA mean of the monitor / gas detector
+                rd = d.read_mean(mon_pv, x.profile.gas_detector_pv, dwell) if mon_pv else {}
+            except Exception:
+                rd = {}
+            dt_left = dwell - (time.time() - t0)
+            if dt_left > 0:
+                time.sleep(dt_left)
             t1 = time.time()
             rows.append(dict(point=i, e_req_eV=e, set1_rbv_eV=vr.get(),
                              dccm_sp_eV=(e - off) if move_dccm else '',
                              dccm_rbv_eV=m.get('rbv_eV', '') if m else '',
-                             t_write=w.get('t_move_start', ''), xrt_th_deg=th, t_dwell_start=t0, t_dwell_end=t1))
-            print(f"  {i + 1:2d}/{len(grid)}  {e:.2f} eV")
+                             t_write=w.get('t_move_start', ''), xrt_th_deg=th, t_dwell_start=t0, t_dwell_end=t1,
+                             tfs_z_mm=tz))
+            per = (t1 - t_scan0) / (i + 1)
+            eta = per * (len(grid) - i - 1)
+            rb = m.get('rbv_eV') if m else None
+            rbs = f"{rb:8.2f}" if isinstance(rb, (int, float)) else f"{'-':>8}"
+            ratio, gdv = rd.get('ratio'), rd.get('norm')
+            rs = f"{ratio:8.4g}" if isinstance(ratio, (int, float)) and ratio == ratio else f"{'-':>8}"
+            gs = f"{gdv:6.3f}" if isinstance(gdv, (int, float)) and gdv == gdv else f"{'-':>6}"
+            print(f"  {i + 1:3d}/{len(grid):<3d}  {e:8.2f}  {rbs}  {e_set1:8.2f}  {rs}  {gs}  {per:5.1f}  "
+                  f"{int(eta // 60)}:{int(eta % 60):02d}", flush=True)
         status = 'complete'
     except KeyboardInterrupt:
         status = 'aborted (Ctrl-C)'
@@ -176,17 +324,25 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
                 trk.restore()
             except Exception as ex:
                 print(f"WARNING XRT not returned to th {trk.th0}: {ex!r}")
+        if tt:
+            try:
+                tt.restore()
+            except Exception as ex:
+                print(f"WARNING TFS stage not returned to {tt.z0:.2f} mm: {ex!r}")
     name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
     out = x.shift_dir / 'points' / f"basic_xanes_{name}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as f:
         wr = csv.DictWriter(f, fieldnames=['point', 'e_req_eV', 'set1_rbv_eV', 'dccm_sp_eV', 'dccm_rbv_eV',
-                                           't_write', 'xrt_th_deg', 't_dwell_start', 't_dwell_end'])
+                                           't_write', 'xrt_th_deg', 't_dwell_start', 't_dwell_end', 'tfs_z_mm'])
         wr.writeheader()
         wr.writerows(rows)
     msg = (f"basic XANES {name}: {status}; {len(rows)}/{len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, "
            f"{dwell:g} s, DCCM {st}{' moved' if move_dccm else ''}, sample {x.settings.sample}, "
-           f"beam {x.settings.beam_mode}, XRT {'tracking ' + trk.track if trk else 'parked'}; points {out}")
+           f"beam {x.settings.beam_mode}, XRT {'tracking ' + trk.track if trk else 'parked'}, "
+           + (f"TFS tracking {tt.targets[0]:.1f}->{tt.targets[-1]:.1f} mm ({tt.n_moves} moves, anchor "
+              f"{tt.anchor[0]:.1f} eV / {tt.anchor[1]:.1f} mm)" + (f" [{'; '.join(tt.events)}]" if tt.events else '')
+              if tt else "TFS fixed") + f"; points {out}")
     x.log(msg)
     return dict(run=run, status=status, csv=str(out), n=len(rows))
 
@@ -672,7 +828,7 @@ def fine_grids():
     return {'A': fa, 'B': fb}
 
 
-def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=None):
+def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=None, tfs=None):
     """Fine XANES loop: for each cycle, for grid A then B: x.goto(e_overlap) + x.overlap(read_s=3) (re-peaks the
     seed), then basic_xanes(grid, dwell). Stops on Ctrl-C, on an overlap with no peak, or on a scan that is not
     complete. One eLog line per scan and a summary at the end. Returns the list of (cycle, grid, run, status)."""
@@ -684,13 +840,15 @@ def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=Non
     try:
         for c in range(int(cycles)):
             for name, g in gr.items():
+                print(f"\n=== fine XANES cycle {c + 1}/{int(cycles)}, grid {name} ({len(g)} points "
+                      f"{g[0]:.1f}-{g[-1]:.1f} eV) ===", flush=True)
                 if overlap:
                     goto(x, e_overlap)
                     ov = globals()['overlap'](x, read_s=3.0)
                     if not ov or ov.get('peak_set1_eV') is None:
                         print(f"STOP: overlap before cycle {c} grid {name} found no peak (DG1 beam? seeding?)")
                         raise StopIteration
-                r = basic_xanes(x, grid=g, dwell=dwell) or {}
+                r = basic_xanes(x, grid=g, dwell=dwell, tfs=tfs) or {}
                 done.append((c, name, r.get('run'), r.get('status')))
                 x.log(f"fine XANES cycle {c} grid {name}: run {r.get('run')} {r.get('status')}")
                 if r.get('status') != 'complete':
@@ -701,3 +859,69 @@ def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=Non
     runs = ', '.join(f"{c}{n}:{rn}" for c, n, rn, st in done)
     x.log(f"fine XANES summary: {len(done)} scans ({runs or 'none'})")
     return done
+
+
+SAMPLE_EMIT_EV = {'ferricyanide': 7131.0, 'ip_foil': 7135.0}   # strong Fe K-alpha emission (true eV)
+
+
+def sample_change(x, name, emit_eV=None, rowland=True, half=0.5, step=0.025, dwell=1.0, overlap_after=True,
+                  e_overlap=7120.0):
+    """After putting in a new sample: set it, go to an energy with strong K-alpha emission (ferricyanide: white
+    line 7131; IP foil 7135; or emit_eV), maximise K-alpha with a fine Rowland pitch scan around the present pitch
+    (x.rowland_scan, peak set, recorded, eLog), then back to e_overlap and re-peak the seed (x.overlap).
+    The scan reads the AMI exports of mfx_jet_min.fc (or mfx_rowland_align.fc):
+    x.profile_set(ami_rowland_export='<prefix>:ana:jet_min:data') once."""
+    x.set_sample(name)
+    e = float(emit_eV) if emit_eV is not None else SAMPLE_EMIT_EV.get(str(name), 7131.0)
+    out = dict(sample=name, emit_eV=e)
+    goto(x, e)
+    if rowland:
+        r = rowland_scan(x, half=half, step=step, dwell=dwell) or {}
+        out['rowland'] = {k: r.get(k) for k in ('peak', 'fwhm', 'edge', 'run')}
+        if r.get('edge'):
+            print("Rowland peak at the scan edge: x.rowland_scan(half=1.0, step=0.05) to widen, then re-run")
+    if overlap_after:
+        goto(x, e_overlap)
+        ov = globals()['overlap'](x, read_s=3.0) or {}
+        out['seed_offset_eV'] = ov.get('offset_eV')
+    x.log(f"sample change -> {name}: emission at {e:.1f} eV; Rowland "
+          f"{'peak %.3f (FWHM %s, run %s)' % (out['rowland']['peak'], out['rowland']['fwhm'], out['rowland']['run']) if rowland and out.get('rowland', {}).get('peak') is not None else 'not changed'}; "
+          f"seed offset {out.get('seed_offset_eV')}")
+    return out
+
+
+def tfs_anchor(x, e_eV, z_mm=None):
+    """Record this shift's best focus on the sample: (e_eV, z_mm); z_mm None = the stage readback now. Sets
+    profile tfs_focus_anchor (logged, eLog) and prints the track over the XANES grid."""
+    d = x.dev
+    z = float(d.tfs.translation.position) if z_mm is None else float(z_mm)
+    x.profile_set(tfs_focus_anchor=(float(e_eV), z))
+    from .profile import tfs_model_z
+    off = z - tfs_model_z(x.profile, e_eV)
+    lo, hi = x.profile.tfs_stage_range_mm
+    pts = [7085.0, 7100.0, 7120.0, 7140.0, 7160.0]
+    trk = ', '.join(f"{e:.0f}:{tfs_target(x.profile, e):.1f}" for e in pts)
+    print(f"TFS anchor {e_eV:.1f} eV at {z:.1f} mm (model offset {off:+.1f} mm); track eV:mm {trk}; stage range {lo}-{hi}")
+    x.log(f"TFS focus anchor: best focus on the sample at {e_eV:.1f} eV with the stage at {z:.2f} mm "
+          f"(model offset {off:+.1f} mm); track {trk}")
+    return dict(e_eV=float(e_eV), z_mm=z, offset_mm=off)
+
+
+def tfs_where(x, e_eV=None):
+    """TFS stage now, the tracked target at e_eV (default: SET1 now) and the expected beam FWHM."""
+    d = x.dev
+    z = float(d.tfs.translation.position)
+    a = getattr(x.profile, 'tfs_focus_anchor', None)
+    if e_eV is None:
+        try:
+            e_eV = float(VernierRequest(d, d.clock).get())
+        except Exception:
+            e_eV = None
+    if not a or e_eV is None:
+        print(f"TFS stage {z:.2f} mm; " + ("no anchor this shift (x.tfs_anchor)" if not a else "energy unknown"))
+        return dict(z_mm=z)
+    zt = tfs_target(x.profile, e_eV)
+    print(f"TFS stage {z:.2f} mm; target at {e_eV:.1f} eV {zt:.2f} mm (focus {z - zt:+.1f} mm off, expected FWHM "
+          f"{defocus_um(z - zt):.1f} um); anchor {a[0]:.1f} eV / {a[1]:.1f} mm; tracking in scans "
+          f"{'ON' if x.profile.tfs_track_scans else 'OFF'}")
+    return dict(z_mm=z, target_mm=zt, fwhm_um=defocus_um(z - zt))
