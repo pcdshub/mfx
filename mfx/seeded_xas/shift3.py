@@ -1,0 +1,372 @@
+"""Shift-3 tools (12-11): seeded/SASE A/B through the DCCM, seed-crystal check, EXAFS in K segments.
+
+x.ab_compare()   timed blocks (SASE / seeded / crystal out) at one DCCM energy, one DAQ run per block, DG1 per
+                 pulse and per mJ, ratios to SASE, eLog table. The FEL mode is changed by ACR between blocks.
+x.seed_check()   seed crystal pitch / X / Y / yaw and chicane against the 12-06 values and the pitch-vs-SET1 fit;
+                 whether the pitch follows SET1 (archiver, last 30 min).
+x.exafs_plan()   EXAFS grid (XANES part + k-space part), split in K segments (+-40 eV K window, < 8 min per run).
+x.exafs()        runs the segments: ACR sets each K request by hand (the code never writes SET2), overlap,
+                 basic_xanes with per-point dwell and TFS tracking (held at the stage end beyond its range).
+"""
+import csv
+import json
+import math
+import time
+import urllib.parse
+import urllib.request
+
+from . import basic
+from .requests import KRequest, VernierRequest
+
+HBAR2_2M = 3.80998            # eV A^2: E - E0 = HBAR2_2M * k^2
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float('nan')
+
+
+def _ask(x, q):
+    return str(getattr(x, '_ask', input)(q)).strip().lower()
+
+
+def _dccm_offset(x):
+    try:
+        acc = x.rec.accepted('dccm_offset')
+        return float(acc['value']) if acc else 0.0
+    except Exception:
+        return 0.0
+
+
+def _stamp():
+    return time.strftime('%Y%m%dT%H%M%S')
+
+
+# ---------------------------------------------------------------------------
+# A/B
+
+AB_PROMPTS = {
+    'sase': "ACR: full SASE (chicane OFF, seed crystal OUT, SASE tuned for pulse energy). Enter when SASE "
+            "('skip' / 'stop'): ",
+    'seeded': "ACR: SEEDED (chicane ON, crystal IN, seed-follows-SET1 ON). Enter when seeded ('skip' / 'stop'): ",
+    'crystal_out': "ACR: seed crystal OUT, chicane stays ON (about 20 s). Enter when out ('skip' / 'stop'): ",
+}
+AB_DEFAULT = ('sase', 'seeded', 'crystal_out', 'seeded', 'crystal_out', 'seeded')
+
+
+def ab_compare(x, sequence=AB_DEFAULT, dwell_s=120.0, peak=True, record=True, read_dg2_s=5.0):
+    """Seeded against SASE through the DCCM at the present DCCM energy (nothing else moves). For each block the
+    operator confirms the FEL mode set by ACR; 'sase' first centres the SASE on the DCCM (SET1 +-10 eV in 1 eV,
+    seed offset untouched); 'seeded' re-peaks the seed (x.overlap, seed offset updated); 'crystal_out' keeps SET1
+    at the seeded peak (pedestal of the seeded mode). Then one DAQ run of dwell_s with a live CA mean of DG1 / GD
+    (DG2 after it). Per block: DG1 - pedestal per pulse, per mJ, GD, SET1, SET2. Ratios to the mean SASE block
+    (else the mean crystal_out block). Points CSV + eLog table; the runs give per-shot DG1 / XRT / PFY offline."""
+    d, p = x.dev, x.profile
+    if d.dccm_state() != 'IN':
+        print("ab_compare: the DCCM is not IN; the comparison is through the DCCM. Insert it first.")
+        return None
+    ped = float(p.dg1_pedestal)
+    dg1_pv, dg2_pv, gd_pv = p.throughput_monitors['DG1'], p.throughput_monitors['DG2'], p.gas_detector_pv
+    vr, kr = VernierRequest(d, d.clock), KRequest(d)
+    t_est = len(sequence) * (dwell_s + 60) / 60
+    print(f"A/B through the DCCM at {d.dccm_rbv_eV()[0]:.2f} eV: blocks {list(sequence)}, {dwell_s:g} s each, "
+          f"~{t_est:.0f} min with ACR changes; Ctrl-C ends the current block")
+    rows = []
+    try:
+        for i, lab in enumerate(sequence):
+            if lab not in AB_PROMPTS:
+                raise ValueError(f"unknown block {lab!r} (use {list(AB_PROMPTS)})")
+            ans = _ask(x, f"[{i + 1}/{len(sequence)}] " + AB_PROMPTS[lab])
+            if ans == 'stop':
+                break
+            if ans == 'skip':
+                continue
+            poe = float('nan')
+            if peak and lab == 'sase':
+                ov = basic.overlap(x, half=10.0, step=1.0, read_s=1.0, update_offset=False, set_peak=True,
+                                   min_contrast=1.05)
+            elif peak and lab == 'seeded':
+                so = float(getattr(p, 'seed_offset_eV', 0.0) or 0.0)
+                ov = basic.overlap(x, half=5.0, step=0.5, read_s=1.0, centre=d.dccm_rbv_eV()[0] + so)
+                poe = (ov or {}).get('peak_over_ends', float('nan'))
+            if not basic.beam_check(x, f'ab_compare {lab}'):
+                print(f"block {lab} skipped (beam check)")
+                continue
+            daq = basic.DaqRun(d, d.clock, printer=print)
+            run, rd, rd2 = None, {}, {}
+            t0 = time.time()
+            try:
+                run = daq.begin(record)
+                rd = d.read_mean(dg1_pv, gd_pv, float(dwell_s)) or {}
+                if read_dg2_s:
+                    rd2 = d.read_mean(dg2_pv, gd_pv, float(read_dg2_s)) or {}
+            except KeyboardInterrupt:
+                print(f"block {lab} ended early (Ctrl-C)")
+            finally:
+                try:
+                    daq.end()
+                except Exception as ex:
+                    print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
+            t1 = time.time()
+            sig, gd = _f(rd.get('signal')), _f(rd.get('norm'))
+            dg1 = sig - ped
+            row = dict(block=i, label=lab, run=run, t_start=t0, t_end=t1, dg1=dg1, gd_mJ=gd,
+                       dg1_per_mJ=dg1 / gd if gd and gd > 0 else float('nan'), dg2=_f(rd2.get('signal')),
+                       set1_eV=vr.get(), set2_eV=kr.get(), dccm_eV=d.dccm_rbv_eV()[0], peak_over_ends=poe,
+                       n=rd.get('n_signal'))
+            rows.append(row)
+            print(f"  block {lab}: run {run}, DG1 {dg1:.0f} per pulse, GD {gd:.3f} mJ, DG1/mJ {row['dg1_per_mJ']:.0f}")
+    except KeyboardInterrupt:
+        print("ab_compare: stopped (Ctrl-C)")
+    if not rows:
+        return dict(rows=[])
+    out = x.shift_dir / 'points' / f"ab_compare_{_stamp()}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w', newline='') as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+    def mean(lab, k):
+        v = [r[k] for r in rows if r['label'] == lab and r[k] == r[k]]
+        return sum(v) / len(v) if v else float('nan')
+    ref_lab = 'sase' if any(r['label'] == 'sase' for r in rows) else 'crystal_out'
+    rp, rm = mean(ref_lab, 'dg1'), mean(ref_lab, 'dg1_per_mJ')
+    lines = [f"A/B through the DCCM at {rows[0]['dccm_eV']:.2f} eV (reference: {ref_lab}); points {out}",
+             f"{'blk':>3} {'mode':12s} {'run':>5} {'DG1/pulse':>9} {'GD mJ':>6} {'DG1/mJ':>7} {'G_pulse':>7} "
+             f"{'G_mJ':>6} {'peak/ends':>9}"]
+    for r in rows:
+        gp = r['dg1'] / rp if rp and rp > 0 else float('nan')
+        gm = r['dg1_per_mJ'] / rm if rm and rm > 0 else float('nan')
+        r['G_pulse'], r['G_mJ'] = gp, gm
+        lines.append(f"{r['block']:3d} {r['label']:12s} {str(r['run']):>5} {r['dg1']:9.0f} {r['gd_mJ']:6.3f} "
+                     f"{r['dg1_per_mJ']:7.0f} {gp:7.2f} {gm:6.2f} {r['peak_over_ends']:9.2f}")
+    gsp, gsm = mean('seeded', 'dg1') / rp if rp else float('nan'), mean('seeded', 'dg1_per_mJ') / rm if rm else float('nan')
+    lines.append(f"SEEDED / {ref_lab.upper()}: G_pulse {gsp:.2f}, G_mJ {gsm:.2f}  (expected 4-8; shift 2 estimate "
+                 f"~1 per pulse, ~2 per mJ). Offline per shot: offline/xc.py <run>")
+    if ref_lab == 'sase' and any(r['label'] == 'crystal_out' for r in rows):
+        lines.append(f"seeded / crystal-out (seeded-mode pedestal): {mean('seeded', 'dg1') / mean('crystal_out', 'dg1'):.2f} per pulse")
+    txt = '\n'.join(lines)
+    print(txt)
+    x.log(txt)
+    return dict(rows=rows, csv=str(out), G_pulse=gsp, G_mJ=gsm, reference=ref_lab)
+
+
+# ---------------------------------------------------------------------------
+# seed crystal
+
+def _arch(p, pv, t0=None, t1=None, timeout=10.0):
+    """Archiver samples [(t, value)] between t0 and t1 (UTC epoch; default: the last value only)."""
+    now = time.time()
+    t1 = now if t1 is None else t1
+    t0 = (t1 - 1.0) if t0 is None else t0
+    iso = lambda t: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(t))
+    q = urllib.parse.urlencode({'pv': pv, 'from': iso(t0), 'to': iso(t1)})
+    data = json.load(urllib.request.urlopen(p.archiver_url + '?' + q, timeout=timeout))
+    return [(r['secs'] + r['nanos'] * 1e-9, _f(r['val'])) for r in data[0]['data']]
+
+
+def _read(x, pv):
+    v = None
+    try:
+        v = x.dev.get(pv)
+    except Exception:
+        v = None
+    if v is not None and _f(v) == _f(v):
+        return _f(v), 'CA'
+    try:
+        a = _arch(x.profile, pv)
+        return (a[-1][1], 'archiver') if a else (float('nan'), 'none')
+    except Exception:
+        return float('nan'), 'none'
+
+
+def seed_check(x, e_set1=None, follow_min=30.0):
+    """Read-only: seed crystal pitch / X / Y / yaw and the chicane (CA, else the archiver) against the 12-06
+    working values and the pitch-vs-SET1 fit at SET1 (or e_set1). With the archiver, checks over the last
+    follow_min minutes that the pitch followed SET1 (seed-follows-SET1). Prints what to tell ACR."""
+    p = x.profile
+    vals = {k: _read(x, getattr(p, k)) for k in ('seed_pitch_pv', 'seed_x_pv', 'seed_y_pv', 'seed_yaw_pv',
+                                                  'chicane_pv', 'vernier_pv')}
+    pitch, x_ = vals['seed_pitch_pv'][0], vals['seed_x_pv'][0]
+    set1 = float(e_set1) if e_set1 is not None else vals['vernier_pv'][0]
+    a, b = p.seed_pitch_fit
+    want = a * set1 + b if set1 == set1 else float('nan')
+    out, warn = [], []
+    out.append(f"seed check (SET1 {set1:.2f} eV):")
+    for k, lab in (('seed_pitch_pv', 'pitch'), ('seed_x_pv', 'X'), ('seed_y_pv', 'Y'), ('seed_yaw_pv', 'yaw'),
+                   ('chicane_pv', 'chicane BACT')):
+        v, src = vals[k]
+        out.append(f"  {lab:13s} {v:10.3f}   ({getattr(p, k)}, {src})")
+    out.append(f"  pitch predicted for SET1 {set1:.1f}: {want:.3f} deg (12-06 fit {a}*SET1{b:+.2f})")
+    if pitch == pitch and want == want and abs(pitch - want) > p.seed_pitch_tol_deg:
+        warn.append(f"PITCH {pitch:.2f} deg is {pitch - want:+.2f} deg from the 12-06 prediction {want:.2f}: tell ACR "
+                    f"'start the seed crystal at {want:.1f} deg (+-0.3) for SET1 {set1:.0f} eV'")
+    if x_ == x_:
+        state = 'IN' if abs(x_ - p.seed_x_in) < 0.5 else ('OUT' if abs(x_ - p.seed_x_out) < 0.5 else 'between')
+        out.append(f"  crystal {state} (in {p.seed_x_in}, out {p.seed_x_out})")
+        if state != 'IN':
+            warn.append(f"seed crystal {state} (X {x_:.2f}; in = {p.seed_x_in})")
+    ch = vals['chicane_pv'][0]
+    if ch == ch and abs(ch) < p.chicane_on_min:
+        warn.append(f"chicane OFF (BACT {ch:.2f}): no seeding")
+    for k, ref, lab in (('seed_y_pv', p.seed_y_ref, 'Y'), ('seed_yaw_pv', p.seed_yaw_ref, 'yaw')):
+        v = vals[k][0]
+        if v == v and abs(v - ref) > 0.3:
+            warn.append(f"{lab} {v:.2f} differs from the 12-06 seeding value {ref} (tell ACR if seeding is weak)")
+    try:
+        t1 = time.time()
+        ps = _arch(p, p.seed_pitch_pv, t1 - 60 * follow_min, t1)
+        ss = _arch(p, p.vernier_pv, t1 - 60 * follow_min, t1)
+        if len(ss) >= 2 and len(ps) >= 1:
+            ds = max(v for _, v in ss) - min(v for _, v in ss)
+            dp = max(v for _, v in ps) - min(v for _, v in ps)
+            out.append(f"  last {follow_min:g} min: SET1 range {ds:.1f} eV, pitch range {dp:.2f} deg "
+                       f"(following: about {a * ds:.2f} deg expected)")
+            if ds > 3 and dp < 0.3 * a * ds:
+                warn.append(f"the pitch did NOT follow SET1 (SET1 moved {ds:.1f} eV, pitch {dp:.2f} deg): ask ACR to "
+                            f"turn seed-follows-SET1 on")
+    except Exception as e:
+        out.append(f"  follow check skipped (archiver: {type(e).__name__})")
+    out += [f"  !! {w}" for w in warn] or ["  OK: crystal in, chicane on, pitch within tolerance"]
+    txt = '\n'.join(out)
+    print(txt)
+    x.log(txt)
+    return dict(values={k: v[0] for k, v in vals.items()}, predicted_pitch=want, warnings=warn)
+
+
+# ---------------------------------------------------------------------------
+# EXAFS
+
+def exafs_grid(e_start=7100.0, e_xanes_end=7170.0, xanes_step=1.0, k_max=8.0, k_step=0.05, e_k0=7112.0,
+               dwell=3.0, kweight=1.0, dwell_max=10.0):
+    """[(E, dwell)]: E from e_start to e_xanes_end in xanes_step (dwell), then constant steps in k from
+    k(e_xanes_end) to k_max (E = E0 + 3.81 k^2, E0 = e_k0) with dwell * (k / k_first)^kweight, at most dwell_max."""
+    pts = []
+    e = float(e_start)
+    while e < e_xanes_end - 1e-9:
+        pts.append((round(e, 3), float(dwell)))
+        e += xanes_step
+    k0 = math.sqrt(max(e_xanes_end - e_k0, 0.0) / HBAR2_2M)
+    n = int(math.floor((k_max - k0) / k_step + 1e-9))
+    for i in range(n + 1):
+        k = k0 + i * k_step
+        pts.append((round(e_k0 + HBAR2_2M * k * k, 3), min(float(dwell) * (k / k0) ** kweight if k0 > 0 else dwell,
+                                                            float(dwell_max))))
+    return pts
+
+
+def exafs_segments(x, pts, seg_width=70.0, t_max_s=480.0, overhead_s=2.5):
+    """Split [(E, dwell)] into K segments: each spans <= seg_width eV of SET1 (inside the +-40 eV K window around
+    its K request) and is estimated < t_max_s (Jungfrau file limit at ~10.6 min). K request = mid SET1 (0.5 eV)."""
+    p = x.profile
+    off = _dccm_offset(x)
+    so = float(getattr(p, 'seed_offset_eV', 0.0) or 0.0)
+    seg_width = min(float(seg_width), 2 * p.k_window_half_eV - 10.0)
+    segs, cur = [], []
+    for e, dw in pts:
+        s1 = e - off + so
+        t = sum(v + overhead_s for _, v in cur) + dw + overhead_s
+        if cur and ((s1 - (cur[0][0] - off + so)) > seg_width or t > t_max_s):
+            segs.append(cur)
+            cur = []
+        cur.append((e, dw))
+    if cur:
+        segs.append(cur)
+    out = []
+    for sg in segs:
+        s1 = [e - off + so for e, _ in sg]
+        k = round((min(s1) + max(s1)) / 2 * 2) / 2
+        out.append(dict(E=[e for e, _ in sg], dwell=[v for _, v in sg], set1=(min(s1), max(s1)), k_request=k,
+                        est_s=sum(v + overhead_s for _, v in sg)))
+    return out
+
+
+def exafs_plan(x, quiet=False, **grid_kw):
+    """Print (and return) the EXAFS segments for the grid options of exafs_grid()."""
+    seg_kw = {k: grid_kw.pop(k) for k in ('seg_width', 't_max_s', 'overhead_s') if k in grid_kw}
+    pts = exafs_grid(**grid_kw)
+    segs = exafs_segments(x, pts, **seg_kw)
+    p = x.profile
+    a = getattr(p, 'tfs_focus_anchor', None)
+    if not quiet:
+        tot = sum(s['est_s'] for s in segs)
+        print(f"EXAFS plan: {len(pts)} points {pts[0][0]:.1f}-{pts[-1][0]:.1f} eV, {len(segs)} K segments, "
+              f"~{tot / 60:.0f} min of scanning + ~5 min per K change (ACR) and overlap")
+        print(f"  {'seg':>3} {'E range (eV)':>17} {'pts':>4} {'dwell s':>8} {'min':>5} {'K request':>9} "
+              f"{'SET1 range':>17}  TFS")
+        lo, hi = p.tfs_stage_range_mm
+        for i, s in enumerate(segs):
+            tz = ''
+            if a:
+                z = [basic.tfs_target(p, e, a) for e in (s['E'][0], s['E'][-1])]
+                zc = [min(max(v, lo + p.tfs_track_backlash_mm), hi) for v in z]
+                tz = f"{zc[0]:.0f}->{zc[1]:.0f} mm" + (
+                    f" (held; {basic.defocus_um(z[1] - zc[1]):.0f} um at the end)" if abs(z[1] - zc[1]) > 1e-6 else '')
+            print(f"  {i:3d} {s['E'][0]:8.1f}-{s['E'][-1]:8.1f} {len(s['E']):4d} {min(s['dwell']):3.1f}-"
+                  f"{max(s['dwell']):<4.1f} {s['est_s'] / 60:5.1f} {s['k_request']:9.1f} "
+                  f"{s['set1'][0]:8.1f}-{s['set1'][1]:8.1f}  {tz}")
+        if not a:
+            print("  TFS: no anchor this shift (x.tfs_anchor) -> the stage stays fixed")
+    return segs
+
+
+def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
+    """EXAFS in K segments (one DAQ run each, < 8 min). For each segment: if its SET1 range leaves the present
+    K window, the operator has ACR set the K request by hand (KRequest.manual: the code never writes SET2) and
+    confirms seeding; x.goto(first energy); overlap (+-6 eV, seed offset updated); basic_xanes on the segment with
+    per-point dwell and TFS tracking (held at the stage end beyond its range). Stops on an incomplete scan or
+    'stop'. start_segment= resumes. Grid options: see exafs_grid (k_max=8 -> 7356 eV)."""
+    d, p = x.dev, x.profile
+    segs = exafs_plan(x, **dict(grid_kw))
+    if dry:
+        return segs
+    if tfs and not getattr(p, 'tfs_focus_anchor', None):
+        print("EXAFS: no TFS anchor this shift: running with the stage fixed")
+        tfs = False
+    if _ask(x, f"Start EXAFS segments {start_segment}-{len(segs) - 1} (K changes by ACR)? yes/no: ") != 'yes':
+        print("EXAFS: not started")
+        return None
+    kr = KRequest(d)
+    done = []
+    stamp = _stamp()
+    try:
+        for i in range(int(start_segment), len(segs)):
+            s = segs[i]
+            k_now = kr.get()
+            lo, hi = s['set1']
+            margin = p.k_window_half_eV - 5.0
+            if not (k_now == k_now and lo >= k_now - margin and hi <= k_now + margin):
+                print(f"\n=== EXAFS segment {i}: K request {k_now:.1f} -> {s['k_request']:.1f} eV (SET1 {lo:.1f}-{hi:.1f}) ===")
+                kr.manual(s['k_request'], getattr(x, '_ask', input))
+                if _ask(x, "Seeding OK at the new K (ACR re-peaked if needed)? Enter = yes, 'stop' ends: ") == 'stop':
+                    break
+            else:
+                print(f"\n=== EXAFS segment {i}: K request stays {k_now:.1f} eV (SET1 {lo:.1f}-{hi:.1f}) ===")
+            basic.goto(x, s['E'][0])
+            if overlap:
+                so = float(getattr(x.profile, 'seed_offset_eV', 0.0) or 0.0)
+                ov = basic.overlap(x, half=6.0, step=0.5, read_s=2.0, centre=d.dccm_rbv_eV()[0] + so)
+                if not ov or ov.get('peak_set1_eV') is None:
+                    if _ask(x, "overlap found no peak: 'go' scans with the old seed offset, anything else stops: ") != 'go':
+                        break
+            r = basic.basic_xanes(x, grid=s['E'], dwell=s['dwell'], tfs=tfs, tfs_clamp=True) or {}
+            done.append(dict(segment=i, run=r.get('run'), status=r.get('status'), k_request=kr.get(),
+                             e0=s['E'][0], e1=s['E'][-1], n=len(s['E'])))
+            x.log(f"EXAFS segment {i}: run {r.get('run')} {r.get('status')}, {s['E'][0]:.1f}-{s['E'][-1]:.1f} eV, "
+                  f"K request {kr.get():.1f}")
+            if r.get('status') != 'complete':
+                print(f"STOP: segment {i}: {r.get('status')} (resume with start_segment={i})")
+                break
+    except KeyboardInterrupt:
+        print("EXAFS: stopped (Ctrl-C)")
+    except Exception as e:
+        print(f"EXAFS: stopped: {type(e).__name__}: {e} (resume with start_segment={len(done) + int(start_segment)})")
+    out = x.shift_dir / 'points' / f"exafs_{stamp}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(dict(segments=done, grid_kw=grid_kw, dccm_offset_eV=_dccm_offset(x)), indent=1))
+    x.log(f"EXAFS summary: {len(done)} segments " + ', '.join(f"{q['segment']}:run {q['run']} {q['status']}"
+                                                            for q in done) + f"; {out}")
+    return done

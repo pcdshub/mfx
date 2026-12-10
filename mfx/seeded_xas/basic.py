@@ -62,12 +62,28 @@ PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 
 def tfs_target(profile, e_eV, anchor=None):
     """TFS stage z (mm) that keeps the focus on the sample at e_eV: the model track (profile.tfs_track, lenses
     4, 5, 6, no prefocus, about -1.25 mm/eV) shifted to pass through the measured anchor (E, z)."""
-    from .profile import tfs_model_z
     a = anchor or getattr(profile, 'tfs_focus_anchor', None)
     if not a:
         raise ValueError("no TFS focus anchor this shift: focus scan on the sample, then x.tfs_anchor(E, z)")
     e0, z0 = float(a[0]), float(a[1])
-    return z0 + tfs_model_z(profile, e_eV) - tfs_model_z(profile, e0)
+    return z0 + _model_z(profile, e_eV) - _model_z(profile, e0)
+
+
+def _model_z(profile, e_eV):
+    """Model stage z: the tabulated track inside its range; outside it the thin-lens law (focal length ~ E^2)
+    continued from the nearest end with that end's slope (EXAFS energies beyond 7160 eV)."""
+    from .profile import tfs_model_z
+    pts = sorted(profile.optics.tfs_track)
+    e = float(e_eV)
+    (ea, za), (eb, zb) = pts[0], pts[1]
+    (ey, zy), (ez, zz) = pts[-2], pts[-1]
+    if e > ez:
+        f = -(zz - zy) / (ez - ey) * ez / 2.0          # mm: dz/dE = -2 f / E
+        return zz - f * ((e / ez) ** 2 - 1.0)
+    if e < ea:
+        f = -(zb - za) / (eb - ea) * ea / 2.0
+        return za - f * ((e / ea) ** 2 - 1.0)
+    return tfs_model_z(profile, e)
 
 
 def defocus_um(dz_mm, w0_um=2.0, conv_mrad=0.175):
@@ -82,19 +98,24 @@ class TfsTracker:
     transmission is below att_mfx_open_min the scan waits for the TFS PLC to clear blade 11 (no attenuator
     is ever written). The stage goes back to its start position at the end."""
 
-    def __init__(self, d, profile, grid, anchor=None):
+    def __init__(self, d, profile, grid, anchor=None, clamp=False):
         self.d, self.p = d, profile
         self.stage = d.tfs.translation
         self.anchor = anchor or profile.tfs_focus_anchor
         self.dead = float(profile.tfs_track_deadband_mm)
         self.back = float(profile.tfs_track_backlash_mm)
         self.z0 = float(self.stage.position)
-        self.targets = [tfs_target(profile, e, self.anchor) for e in grid]
+        raw = [tfs_target(profile, e, self.anchor) for e in grid]
         lo, hi = profile.tfs_stage_range_mm
-        bad = [(e, z) for e, z in zip(grid, self.targets) if not (lo + self.back <= z <= hi)]
-        if bad:
+        bad = [(e, z) for e, z in zip(grid, raw) if not (lo + self.back <= z <= hi)]
+        self.clamped = []
+        if bad and not clamp:
             raise ValueError(f"TFS track leaves the stage range {lo}-{hi} mm: "
                              + ', '.join(f"{e:.1f} eV -> {z:.1f} mm" for e, z in bad[:4]))
+        self.targets = [min(max(z, lo + self.back), hi) for z in raw]
+        for e, zr, zc in zip(grid, raw, self.targets):
+            if abs(zr - zc) > 1e-6:
+                self.clamped.append((e, zr, zc, defocus_um(zr - zc)))
         self.last = None
         self.n_moves = 0
         self.events = []
@@ -182,10 +203,23 @@ def beam_check(x, what='scan'):
         gd = float('nan')
     if gd == gd and gd < p.gd_min_mJ:
         msgs.append(f"gas detector {gd:.3f} mJ < {p.gd_min_mJ} mJ: no FEL beam")
+    dg1 = float('nan')
+    if not msgs and not closed:
+        try:                                        # 12-06 notch runs: FEL on, DG1 at its pedestal (beam not in the hutch)
+            rd = d.read_mean(p.throughput_monitors['DG1'], p.gas_detector_pv, 1.0)
+            dg1 = float(rd.get('signal'))
+        except Exception:
+            dg1 = float('nan')
+        lim = float(p.dg1_pedestal) + float(p.beam_min_above_pedestal)
+        if dg1 == dg1 and dg1 < lim:
+            msgs.append(f"DG1 reads {dg1:.0f} (pedestal ~{p.dg1_pedestal:.0f}, need > {lim:.0f}): the beam does not "
+                        f"reach DG1. Check stoppers, the pulse picker, YAGs in (XRT-YAG1, DG1/DG2 YAG), attenuators, "
+                        f"DCCM pointing")
     if closed:
         msgs.append(f"PULSE PICKER CLOSED ({PICKER_BLADE_PV} = {blade}); a TFS lens/stage move closes it (D75)")
     if not msgs:
-        print(f"beam check: pulse picker {'OPEN' if blade is not None else 'unread'}, gas detector {gd:.3f} mJ")
+        print(f"beam check: pulse picker {'OPEN' if blade is not None else 'unread'}, gas detector {gd:.3f} mJ"
+              + (f", DG1 {dg1:.0f}" if dg1 == dg1 else ''))
         return True
     bar = '!' * 78
     print(f"\033[1;31m{bar}\n" + '\n'.join('!!! ' + m for m in msgs) + f"\n{bar}\033[0m")
@@ -204,7 +238,7 @@ def beam_check(x, what='scan'):
 
 
 def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.0, dccm=None,
-                track=None, e_ref=None, seed_follow=True, check_beam=True, tfs=None):
+                track=None, e_ref=None, seed_follow=True, check_beam=True, tfs=None, tfs_clamp=False):
     """dccm: None follows the DCCM state; True/False forces moving / not moving the DCCM.
     track: None/False = XRT parked (no tracking); 'th' = crystal angle follows the energy; 'all' = crystal,
     camera angle and camera Y follow. Relative to where the XRT is now, which must be set for e_ref
@@ -213,6 +247,14 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     x.tfs_anchor(E, z)); False = stage fixed. The stage goes back to its start position at the end."""
     d = x.dev
     grid = [float(e) for e in (d29_grid() if grid is None else grid)]
+    if isinstance(dwell, (list, tuple)):
+        if len(dwell) != len(grid):
+            raise ValueError(f"dwell list has {len(dwell)} entries for {len(grid)} points")
+        dws = [float(v) for v in dwell]
+        dstr = f"{min(dws):g}-{max(dws):g}"
+    else:
+        dws = [float(dwell)] * len(grid)
+        dstr = f"{float(dwell):g}"
     st = d.dccm_state()
     move_dccm = (st == 'IN') if dccm is None else bool(dccm)
     off = 0.0
@@ -227,7 +269,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     set1_0 = vr.get()
     if move_dccm:
         print(f"  DCCM at E - {off:.2f} (DCCM offset), SET1 at DCCM + {so:+.2f} (seed offset), no subscan")
-    print(f"basic XANES: {len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, {dwell:g} s; DCCM {st}"
+    print(f"basic XANES: {len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, {dstr} s; DCCM {st}"
           + (f" (DCCM moves, offset {off:+.2f} eV)" if move_dccm else " (SET1 only)")
           + f"; sample {x.settings.sample}; beam {x.settings.beam_mode}; SET1 now {set1_0}")
     trk = None
@@ -244,8 +286,12 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     if tfs is None:
         tfs = bool(getattr(x.profile, 'tfs_track_scans', False))
     if tfs:
-        tt = TfsTracker(d, x.profile, grid)
+        tt = TfsTracker(d, x.profile, grid, clamp=tfs_clamp)
         zs = tt.targets
+        if tt.clamped:
+            e1, zr1, zc1, w1 = tt.clamped[-1] if tt.clamped[-1][0] == grid[-1] else tt.clamped[0]
+            print(f"TFS tracking: {len(tt.clamped)} points beyond the stage range, stage held at {zc1:.1f} mm "
+                  f"(needed {zr1:.1f} at {e1:.1f} eV; expected beam about {w1:.0f} um there)")
         print(f"TFS tracking: stage {zs[0]:.1f} -> {zs[-1]:.1f} mm over the grid (anchor "
               f"{tt.anchor[0]:.1f} eV at {tt.anchor[1]:.1f} mm; now {tt.z0:.1f} mm), about {tt.plan()} moves "
               f"(deadband {tt.dead:g} mm, from below)")
@@ -284,10 +330,10 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
             t0 = time.time()
             rd = {}
             try:                                   # dwell = a live CA mean of the monitor / gas detector
-                rd = d.read_mean(mon_pv, x.profile.gas_detector_pv, dwell) if mon_pv else {}
+                rd = d.read_mean(mon_pv, x.profile.gas_detector_pv, dws[i]) if mon_pv else {}
             except Exception:
                 rd = {}
-            dt_left = dwell - (time.time() - t0)
+            dt_left = dws[i] - (time.time() - t0)
             if dt_left > 0:
                 time.sleep(dt_left)
             t1 = time.time()
@@ -338,7 +384,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
         wr.writeheader()
         wr.writerows(rows)
     msg = (f"basic XANES {name}: {status}; {len(rows)}/{len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, "
-           f"{dwell:g} s, DCCM {st}{' moved' if move_dccm else ''}, sample {x.settings.sample}, "
+           f"{dstr} s, DCCM {st}{' moved' if move_dccm else ''}, sample {x.settings.sample}, "
            f"beam {x.settings.beam_mode}, XRT {'tracking ' + trk.track if trk else 'parked'}, "
            + (f"TFS tracking {tt.targets[0]:.1f}->{tt.targets[-1]:.1f} mm ({tt.n_moves} moves, anchor "
               f"{tt.anchor[0]:.1f} eV / {tt.anchor[1]:.1f} mm)" + (f" [{'; '.join(tt.events)}]" if tt.events else '')
@@ -347,13 +393,27 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     return dict(run=run, status=status, csv=str(out), n=len(rows))
 
 
-def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None,
+PEAK_OVER_ENDS_REF = "12/4 1.9-2.6, 12/6 2.9-3.9; target >= 6"
+
+
+def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak=True, monitor=None,
             record=True, update_offset=True, backlash=1.0, check_beam=True, min_contrast=1.2):
     """Overlap the seeded line with the DCCM: DCCM fixed, SET1 stepped from centre-half to centre+half (from below),
     a read_s channel-access mean of monitor / gas detector at each step, peak by the 3-point log-parabola around the
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
     from .subscan import log_parabola
     import numpy as np
+    if half is None:
+        known = 'seed_offset_eV' in (getattr(x, 'session_values', None) or {})
+        if not known and centre is None:
+            print("overlap: no seed offset measured this shift: wide scan +-10 eV in 1 eV first, then +-5 eV in 0.5 eV")
+            w = overlap(x, half=10.0, step=1.0, read_s=read_s, settle=settle, centre=None, set_peak=True,
+                        monitor=monitor, record=record, update_offset=False, backlash=backlash,
+                        check_beam=check_beam, min_contrast=min_contrast)
+            if not w or w.get('peak_set1_eV') is None:
+                return w
+            centre, check_beam = w['peak_set1_eV'], False
+        half = 5.0
     d, p = x.dev, x.profile
     mon_key = monitor or x.settings.tput_mon or p.throughput_default
     mon = p.throughput_monitors[mon_key]
@@ -405,6 +465,10 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
     # the peak (seed_offset -17.1 eV). No peak without contrast: max / median of the ratio must exceed min_contrast.
     med = np.nanmedian(t) if ok.any() else float('nan')
     contrast = (np.nanmax(t) / med) if (ok.any() and med and med > 0) else float('nan')
+    fin = [v for v in t if np.isfinite(v)]
+    ends = float(np.mean(fin[:2] + fin[-2:])) if len(fin) >= 4 else float('nan')
+    poe = (top / ends) if (ends == ends and ends > 0) else float('nan')
+    print(f"  seed line / off-band (peak / scan ends): {poe:.2f}   ({PEAK_OVER_ENDS_REF})")
     if not (contrast >= min_contrast):
         print(f"NO PEAK: contrast {contrast:.2f} < {min_contrast} (flat {mon_key}/GD: no beam on {mon_key}, or the "
               f"seed is outside the window); seed_offset_eV and SET1 not changed")
@@ -435,7 +499,7 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
                      't_start', 't_end', 'monitor'])
         for i, ((r, t, sig, gd), (t0, t1, ns, ng)) in enumerate(zip(rows, times)):
             wr.writerow([i, r, dccm, t, sig, gd, ns, ng, t0, t1, mon])
-    msg += f"; {name}, points {out}"
+    msg += f"; peak/ends {poe:.2f}; {name}, points {out}"
     if update_offset and peak is not None and not edge:
         try:
             x.profile_set(seed_offset_eV=round(float(peak - dccm), 3))
@@ -444,7 +508,7 @@ def overlap(x, half=5.0, step=0.5, read_s=1.0, settle=0.3, centre=None, set_peak
             msg += f"; seed_offset_eV not updated: {ex!r}"
     x.log(msg)
     return dict(peak_set1_eV=peak, dccm_eV=dccm, offset_eV=(peak - dccm) if peak is not None else None, rows=rows,
-                run=run, csv=str(out))
+                run=run, csv=str(out), peak_over_ends=poe, half=half)
 
 
 def goto(x, e_eV, seed=True, backlash=1.0):

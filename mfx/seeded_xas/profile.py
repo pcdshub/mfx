@@ -144,6 +144,9 @@ class Monitors:
     throughput_fallback: str = 'DG1'                      # ASSUMED (level 1)
     gas_detector_pv: str = 'GDET:FEE1:241:ENRC'
     gd_min_mJ: float = 0.02
+    # beam check v2 (12-06 notch runs: DG1 at its pedestal, the beam never reached the hutch)
+    dg1_pedestal: float = 20.0                            # MFX:DG1:W8:01:SUM with no beam (12-04 runs 1, 2: 19.6 +- 9.6)
+    beam_min_above_pedestal: float = 30.0                 # DG1 must read above pedestal + this before a scan
     normalization_monitors: Tuple[str, ...] = ('DG1', 'DG2')
     i0_default: str = 'DG2'                               # ASSUMED (D51)
     bld_names: Dict[str, str] = field(default_factory=lambda: {
@@ -343,6 +346,23 @@ class Machine:
     vernier_limit_pv: str = 'SIOC:SYS0:ML01:CALC034'      # MeV, read in x.status
     scan_range_pv: str = 'SIOC:SYS0:ML01:AO151'           # %, read in x.status
     deadband_pv_pattern: str = 'USEG:UNDH:{seg}:DeadbandHgEnc'   # read in ut.read_deadband
+    # HXRSS seed crystal C(004) (read only; x.seed_check). 12-06 archiver: seeded at pitch 103.20 deg (7127.6 eV)
+    seed_pitch_pv: str = 'XTAL:UNDH:2850:PIT:MOTOR.RBV'
+    seed_x_pv: str = 'XTAL:UNDH:2850:X:ACT'
+    seed_y_pv: str = 'XTAL:UNDH:2850:Y:ACT'
+    seed_yaw_pv: str = 'XTAL:UNDH:2850:YAW:ACT'
+    chicane_pv: str = 'BEND:UNDH:2850:BACT'
+    seed_pitch_fit: Tuple[float, float] = (0.03069, -115.28)   # pitch = a*SET1 + b (12-06, 1431 pts, rms 0.22 deg)
+    seed_pitch_tol_deg: float = 0.5
+    seed_x_in: float = -5.40
+    seed_x_out: float = 6.28
+    seed_y_ref: float = 3.25
+    seed_yaw_ref: float = 1.55
+    chicane_on_min: float = 0.5                           # |BACT| above this: chicane on
+    archiver_url: str = 'http://lcls-archapp.slac.stanford.edu/retrieval/data/getData.json'
+    # EXAFS (x.exafs): K changes are made by ACR (the code never writes SET2); K window +-40 eV
+    k_window_half_eV: float = 40.0
+    exafs_k_origin_eV: float = 7112.0                     # k-space origin of the EXAFS grid (E0)
 
 
 _SECTIONS = ('identity', 'requests', 'dccm', 'monitors', 'xrt', 'optics', 'detection',

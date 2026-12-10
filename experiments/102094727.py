@@ -173,6 +173,8 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
+ shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
+            x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments, ACR sets K by hand at each segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
             x.xrt_foil_scan()  Fe foil out/in fine scan on the XRT (DCCM in; OK during a hutch access)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
@@ -212,6 +214,7 @@ class User:
 
     def __init__(self, live=True, results_root=None, shift_id=None, profile=None, ask=None, devices=None):
         self.profile = profile or (devices.profile if devices is not None else MFX_PROFILE)
+        self._base_profile = self.profile     # session values of a shift are applied on top of this
         self._live = bool(live)
         self._ask = ask or input
         self._dev = devices          # tests inject Devices.simulated(...); live devices are built lazily
@@ -254,11 +257,59 @@ class User:
             self.profile, lambda: self.rec, lambda: self.settings, post=self._post,
             scan_running_fn=lambda: bool(self._sess is not None and self._sess.engine.running))
         self.rec.on_ami_trigger = self.writer.request
+        self._restore_session_values()
         try:
             self.profile.to_json(self.shift_dir / self.profile.hutch_json_name())
         except Exception as e:
             print(f"WARNING hutch json: {e!r}")
         self.writer.request('User()')
+
+    SESSION_FILE = 'session_values.json'
+
+    def _restore_session_values(self):
+        """Profile values set on THIS shift with x.profile_set (seed offset, XRT reference/map, TFS anchor, AMI
+        export, ...) come back after an mfx3 restart. Per shift folder: nothing carries over between shifts."""
+        import json
+        self.session_values = {}
+        f = self.shift_dir / self.SESSION_FILE
+        if not f.exists():
+            return
+        try:
+            vals = json.loads(f.read_text())
+        except Exception as e:
+            print(f"WARNING {f} unreadable ({e!r}); session values not restored")
+            return
+        ok, bad = {}, []
+        for k, v in vals.items():
+            try:
+                self.profile.section_of(k)
+            except Exception:
+                bad.append(k)
+                continue
+            ok[k] = tuple(tuple(i) if isinstance(i, list) else i for i in v) if isinstance(v, list) else v
+        try:
+            self.profile = self.profile.with_changes(**ok)
+        except Exception as e:
+            print(f"WARNING session values not restored ({e!r})")
+            return
+        self.session_values = dict(vals)
+        if self._dev is not None:
+            self._dev.profile = self.profile
+        if 'ami_constants_mirror' in ok:
+            self.writer.mirror = ok['ami_constants_mirror']
+        print(f"restored this shift's values ({f.name}): " + ', '.join(f"{k}={v}" for k, v in ok.items())
+              + (f"; unknown fields ignored: {bad}" if bad else ''))
+
+    def _save_session_values(self, fields):
+        import json
+        def js(v):
+            return [js(i) for i in v] if isinstance(v, (tuple, list)) else v
+        self.session_values = dict(getattr(self, 'session_values', {}) or {})
+        self.session_values.update({k: js(v) for k, v in fields.items()})
+        try:
+            (self.shift_dir / self.SESSION_FILE).write_text(json.dumps(self.session_values, indent=1))
+        except Exception as e:
+            print(f"WARNING session values not saved ({e!r}): they will be lost at an mfx3 restart")
 
     def _post(self, msg, tag=None, run=None, quiet=False):
         """eLog post; returns None when posted, else the reason. Works before live devices are built."""
@@ -509,6 +560,10 @@ class User:
             self.settings = self.rec.restore_settings()
             self._explicit_shift = True
             self._sess = None
+            self.profile = self._base_profile          # the old shift's session values do not carry over
+            self._restore_session_values()
+            if self._dev is not None:
+                self._dev.profile = self.profile
             self.profile.to_json(new_dir / self.profile.hutch_json_name())
             self.writer.request(f'set_shift {shift_id}')
             a, b = calib.shift_window(shift_id, SHIFTS)
@@ -593,6 +648,7 @@ class User:
                 self.writer.mirror = fields['ami_constants_mirror']
             self._sess = None
             self.profile.to_json(self.shift_dir / self.profile.hutch_json_name())
+            self._save_session_values(fields)
             self.rec.event('note', detail=f"profile_set {fields} (was {old})")
             self._post(f"PROFILE {fields} (was {old})", tag='profile')
         except Exception as e:
@@ -762,13 +818,15 @@ class User:
         except Exception as e:
             print(f"FAIL goto: {type(e).__name__}: {e}")
 
-    def overlap(self, half=5.0, step=0.5, read_s=1.0, centre=None, set_peak=True, monitor=None, record=True,
+    def overlap(self, half=None, step=0.5, read_s=1.0, centre=None, set_peak=True, monitor=None, record=True,
                 update_offset=True, backlash=1.0):
         """Overlap seeded beam and DCCM: DCCM fixed, SET1 scanned centre +-half (default the present SET1, 0.5 eV
         steps, 1 s CA mean of the throughput monitor / GD each), log-parabola peak; SET1 left at the peak
         (set_peak=False puts it back). Backlash first: DCCM down `backlash` eV and back up to its setpoint;
         SET1 always from below. Prints a bar plot and SET1 - DCCM. One free-running DAQ run (record=False:
-        none), points/overlap_runNNNN.csv; the peak offset becomes seed_offset_eV (start of every subscan). ~25 s."""
+        none), points/overlap_runNNNN.csv; the peak offset becomes seed_offset_eV (start of every subscan). ~25 s.
+        half=None: +-5 eV, preceded by a +-10 eV / 1 eV scan when no seed offset was measured this shift. Prints
+        peak / scan ends (seed line over the off-band level; 12/6 2.9-3.9, target >= 6)."""
         try:
             from mfx.seeded_xas.basic import overlap
             return overlap(self, half=half, step=step, read_s=read_s, centre=centre, set_peak=set_peak, monitor=monitor,
@@ -834,6 +892,37 @@ class User:
         """TFS stage now, the tracked target at e_eV (default SET1) and the expected beam FWHM."""
         return self._basic('tfs_where', e_eV)
 
+    def _s3(self, name, *a, **kw):
+        try:
+            from mfx.seeded_xas import shift3
+            return getattr(shift3, name)(self, *a, **kw)
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+
+    def ab_compare(self, sequence=('sase', 'seeded', 'crystal_out', 'seeded', 'crystal_out', 'seeded'), dwell_s=120.0,
+                   peak=True, record=True):
+        """Seeded vs SASE through the DCCM at the present DCCM energy. Per block the operator confirms the FEL mode
+        set by ACR ('sase', 'seeded', 'crystal_out'); SASE is centred on the DCCM (SET1 +-10 eV), seeded re-peaked;
+        one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
+        return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
+
+    def seed_check(self, e_set1=None):
+        """Read-only: seed crystal pitch/X/Y/yaw and chicane vs the 12-06 values and the pitch-vs-SET1 fit; whether
+        the pitch followed SET1 in the last 30 min (archiver). Prints what to tell ACR."""
+        return self._s3('seed_check', e_set1=e_set1)
+
+    def exafs_plan(self, **grid_kw):
+        """Print the EXAFS K segments (grid: e_start=7100, e_xanes_end=7170, xanes_step=1, k_max=8, k_step=0.05,
+        dwell=3, kweight=1, dwell_max=10; seg_width=70, t_max_s=480)."""
+        return self._s3('exafs_plan', **grid_kw)
+
+    def exafs(self, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
+        """EXAFS in K segments: ACR sets each K request by hand (prompted; the code never writes SET2), overlap,
+        basic_xanes with per-point dwell and TFS tracking (held at the stage end beyond its range). One run per
+        segment (< 8 min). start_segment= resumes; dry=True prints the plan."""
+        return self._s3('exafs', tfs=tfs, overlap=overlap, start_segment=start_segment, dry=dry, **grid_kw)
+
     def xrt_foil_scan(self, grid=None, dwell=2.0):
         """XRT Fe-foil fine scan (DCCM IN; fine during a hutch access): foil OUT run then foil IN run on the same
         grid (default 7100-7125 eV, 0.5 eV, 2 s, ~5 min each), foil back out. Gives the DCCM offset and the XRT
@@ -848,7 +937,7 @@ class User:
             print(f"FAIL {name}: {type(e).__name__}: {e}")
 
     def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
-                    check_beam=True, tfs=None):
+                    check_beam=True, tfs=None, tfs_clamp=False):
         """The 51-point XANES grid with NO guards: any sample, beam mode or DCCM state. DCCM OUT: SET1 = E at
         each point (seeded: the seed crystal follows). DCCM IN: DCCM to E - DCCM offset and SET1 = DCCM + seed_offset_eV
         (seed_follow=True; False: SET1 = E), no subscan.
@@ -861,7 +950,7 @@ class User:
         try:
             from mfx.seeded_xas.basic import basic_xanes
             return basic_xanes(self, grid=grid, dwell=dwell, record=record, dccm=dccm, track=track, e_ref=e_ref,
-                               seed_follow=seed_follow, check_beam=check_beam, tfs=tfs)
+                               seed_follow=seed_follow, check_beam=check_beam, tfs=tfs, tfs_clamp=tfs_clamp)
         except Exception as e:
             print(f"FAIL basic_xanes: {type(e).__name__}: {e}")
 
