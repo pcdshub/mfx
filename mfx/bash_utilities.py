@@ -53,6 +53,12 @@ class BashUtilities:
         Start AMI monitoring interface
     pps() : None
         Open remote PPS touch panel (FEH 4-5) via mcclogin/lcls-srv02
+    lclshome(debug) : None
+        Open newest LCLS Home PyDM screen
+    motormemory(file, hutch, debug) : None
+        Open MotorMemory GUI (save/restore motor positions)
+    lclsmap(debug) : None
+        Open LCLS map EDM screen (lclsMapCUD)
 
     Examples
     --------
@@ -905,6 +911,178 @@ class BashUtilities:
             )
         logger.info("PPS touch panel launched")
 
+    def lclshome(self, debug: bool = False):
+        """
+        Open the newest LCLS Home PyDM launcher screen.
+
+        Runs scripts/lclshome.sh, which launches lclshome.py from the
+        S3DF AFS mirror rather than the stale PCDS checkout used by
+        /cds/group/pcds/setup/pydm_lclshome.sh.
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system).
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Display Location:
+        - /sdf/group/ad/transition/afs/slac/g/lcls/vol3/tools/pydm/
+          display/lcls/lclshome/lclshome.py
+        - Sub-screens resolve via $TOOLS (PCDS lcls tools tree)
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the PyDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.lclshome()
+
+        Blocking (foreground) mode:
+        >>> bs.lclshome(debug=True)
+        """
+        logger.info("Opening LCLS Home")
+
+        cmd = "bash /cds/group/pcds/pyps/apps/hutch-python/mfx/scripts/lclshome.sh"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("LCLS Home launched")
+
+    def motormemory(
+        self, file: Optional[str] = None, hutch: str = "MFX", debug: bool = False
+    ):
+        """
+        Open MotorMemory GUI to save and restore named motor positions.
+
+        Parameters
+        ----------
+        file : str, optional
+            Presets JSON file. If None (default), MotorMemory uses
+            $MOTORMEMORY_FILE or its built-in default.
+        hutch : str, optional
+            Instrument used for eLog posting (default: "MFX")
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system).
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/j/jb2717/MotorMemory/run_motormemory.sh
+        - Sources PCDS conda 5.1.1 (pyca / psp.Pv backend)
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.motormemory()
+
+        Shared presets file:
+        >>> bs.motormemory(file="/path/to/presets.json")
+        """
+        import shlex
+
+        logger.info("Opening MotorMemory")
+
+        cmd = (
+            "env -u PYTHONPATH bash /cds/home/j/jb2717/MotorMemory/run_motormemory.sh"
+            f" --hutch {shlex.quote(hutch)}"
+        )
+        if file is not None:
+            cmd += f" --file {shlex.quote(file)}"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("MotorMemory launched")
+
+    def lclsmap(self, debug: bool = False):
+        """
+        Open the LCLS map EDM screen (lclsMapCUD).
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system).
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/lclsmap
+        - Opens /reg/g/pcds/package/screens/edm/lcls/display/misc/lclsMapCUD.edl
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the EDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.lclsmap()
+        """
+        logger.info("Opening LCLS map")
+
+        cmd = (
+            "PATH=$PATH:/reg/g/pcds/package/epics/3.14/extensions/current/bin/linux-x86_64 "
+            "bash /cds/home/opr/mfxopr/bin/lclsmap"
+        )
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("LCLS map launched")
+
     def grabber(self):
         """
         Launch elog grabber utility.
@@ -1372,6 +1550,21 @@ def lecroy(res: str = "2560x1440"):
 def grabber():
     """Launch elog grabber. See BashUtilities.grabber()."""
     bs.grabber()
+
+
+def lclshome(debug: bool = False):
+    """Open LCLS Home. See BashUtilities.lclshome()."""
+    bs.lclshome(debug=debug)
+
+
+def motormemory(file: Optional[str] = None, hutch: str = "MFX", debug: bool = False):
+    """Open MotorMemory. See BashUtilities.motormemory()."""
+    bs.motormemory(file=file, hutch=hutch, debug=debug)
+
+
+def lclsmap(debug: bool = False):
+    """Open LCLS map. See BashUtilities.lclsmap()."""
+    bs.lclsmap(debug=debug)
 
 
 def cleanup_shm():
