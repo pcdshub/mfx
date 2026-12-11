@@ -149,90 +149,101 @@ def defocus_um(dz_mm, w0_um=2.0, conv_mrad=0.175):
 
 
 class TfsTracker:
-    """Moves the TFS translation stage with the energy during a scan (lenses never move). A move happens only
-    when the target is more than deadband from the last setpoint; every move ends upward (from below). After a
-    move: if the pulse picker reads closed it is reopened (it was open at the scan start), and if the MFX
-    transmission is below att_mfx_open_min the scan waits for the TFS PLC to clear blade 11 (no attenuator
-    is ever written). The stage goes back to its start position at the end."""
+    """Moves the TFS translation stage with the energy during a scan (lenses never move), FLY style (PI 12-11):
+    the stage goes to the first target once (waited for, approached in the scan's direction), then at every point
+    the new target is sent WITHOUT waiting, at the same time as the DCCM/SET1 moves. The stage (2-4 mm/s) needs
+    ~0.14 mm/s on the 0.5 eV grid, so it is always there before the dwell; nothing waits for it. All moves go one
+    way (z falls as E rises), so no backlash moves. Depth of focus ~+-30 mm: a few 0.1 mm of lag is irrelevant.
+    The readback at each dwell start goes to the points CSV. The stage goes back to its start position at the end.
+    Picker / transmission are read at each point (no wait) and reported if changed."""
 
     def __init__(self, d, profile, grid, anchor=None, clamp=False):
         self.d, self.p = d, profile
         self.stage = d.tfs.translation
         self.anchor = anchor or profile.tfs_focus_anchor
-        self.dead = float(profile.tfs_track_deadband_mm)
         self.back = float(profile.tfs_track_backlash_mm)
         self.z0 = float(self.stage.position)
         raw = [tfs_target(profile, e, self.anchor) for e in grid]
         lo, hi = profile.tfs_stage_range_mm
-        bad = [(e, z) for e, z in zip(grid, raw) if not (lo + self.back <= z <= hi)]
+        bad = [(e, z) for e, z in zip(grid, raw) if not (lo + self.back <= z <= hi - self.back)]
         self.clamped = []
         if bad and not clamp:
             raise ValueError(f"TFS track leaves the stage range {lo}-{hi} mm: "
                              + ', '.join(f"{e:.1f} eV -> {z:.1f} mm" for e, z in bad[:4]))
-        self.targets = [min(max(z, lo + self.back), hi) for z in raw]
+        self.targets = [min(max(z, lo + self.back), hi - self.back) for z in raw]
         for e, zr, zc in zip(grid, raw, self.targets):
             if abs(zr - zc) > 1e-6:
                 self.clamped.append((e, zr, zc, defocus_um(zr - zc)))
+        self.dead = 0.05                         # mm: below this no new command is sent
+        self.down = self.targets[-1] <= self.targets[0]      # scan direction of the stage
         self.last = None
         self.n_moves = 0
         self.events = []
+        self._pp0 = None
 
     def plan(self):
-        n, last = 0, self.z0
-        for z in self.targets:
+        n, last = 0, self.targets[0]
+        for z in self.targets[1:]:
             if abs(z - last) > self.dead:
                 n, last = n + 1, z
         return n
 
     def _mv(self, z):
-        self.stage.mv(float(z), wait=True, timeout=60)
+        self.stage.mv(float(z), wait=True, timeout=120)
+
+    def _send(self, z):
+        """Non-blocking setpoint (new target replaces a move in progress)."""
+        try:
+            self.stage.move(float(z), wait=False)
+        except TypeError:
+            self.stage.move(float(z))
+        except Exception:
+            try:
+                self.stage.user_setpoint.put(float(z), wait=False)
+            except Exception as e:
+                self.events.append(f"stage command {z:.1f} failed: {e!r}")
+
+    def start(self):
+        """Once, before the scan: to the first target, approached in the scan's direction, waited for."""
+        z = self.targets[0]
+        pre = z + self.back if self.down else z - self.back
+        self._mv(pre)
+        self._mv(z)
+        self.last = z
+        try:
+            self._pp0 = self.d.pp_state()
+        except Exception:
+            self._pp0 = None
 
     def goto(self, e_eV, i):
+        """Send point i's target (no wait). Returns the readback now (mm)."""
+        if self.last is None:
+            self.start()
         zt = self.targets[i]
-        ref = self.z0 if self.last is None else self.last
-        if self.last is not None and abs(zt - ref) <= self.dead:
-            return self.last
-        if self.last is None and abs(zt - self.z0) <= 0.05:
-            self.last = self.z0
-            return self.last
-        cur = float(self.stage.position)
-        if not (cur < zt - 1e-3):
-            self._mv(zt - self.back)                 # from below
-        self._mv(zt)
-        self.last = zt
-        self.n_moves += 1
-        self._after_move(e_eV, zt)
-        return zt
+        if abs(zt - self.last) > self.dead:
+            self._send(zt)
+            self.last = zt
+            self.n_moves += 1
+        return float(self.stage.position)
 
-    def _after_move(self, e_eV, zt):
+    def check(self, e_eV):
+        """Cheap per-point check (no wait): pulse picker state change, low transmission."""
         d, p = self.d, self.p
         try:
             st = d.pp_state()
         except Exception:
             st = None
-        if st is not None and st.upper() != 'OPEN':
+        if st is not None and str(st).upper() != 'OPEN' and str(self._pp0).upper() == 'OPEN':
             ok = d.pp_open(who='basic_xanes TFS tracking')
-            self.events.append(f"{e_eV:.1f} eV z {zt:.1f}: pulse picker read {st}, reopened {'OK' if ok else 'FAILED'}")
-            print(f"\n\033[1;31mTFS tracking: pulse picker read {st} after the stage move; "
-                  f"{'reopened' if ok else 'COULD NOT REOPEN: check the picker screen'}\033[0m")
+            self.events.append(f"{e_eV:.1f} eV: pulse picker read {st}, reopened {'OK' if ok else 'FAILED'}")
+            print(f"\n\033[1;31mTFS tracking: pulse picker read {st} at {e_eV:.1f} eV; "
+                  f"{'reopened' if ok else 'COULD NOT REOPEN'}\033[0m")
         try:
             t = float(d.att_T())
-        except Exception:
-            return
-        if t < p.att_mfx_open_min:
-            t_end = time.time() + float(p.att_blade11_clear_s)
-            while time.time() < t_end:
-                time.sleep(0.2)
-                try:
-                    t = float(d.att_T())
-                except Exception:
-                    break
-                if t >= p.att_mfx_open_min:
-                    break
-            self.events.append(f"{e_eV:.1f} eV z {zt:.1f}: transmission {t:.3f} after the move")
             if t < p.att_mfx_open_min:
-                print(f"\n\033[1;31mTFS tracking: MFX transmission {t:.3f} after the stage move "
-                      f"(blade 11?): not changed by the scan; check the TFS PLC\033[0m")
+                self.events.append(f"{e_eV:.1f} eV: transmission {t:.3f}")
+        except Exception:
+            pass
 
     def restore(self):
         cur = float(self.stage.position)
@@ -349,9 +360,9 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
             e1, zr1, zc1, w1 = tt.clamped[-1] if tt.clamped[-1][0] == grid[-1] else tt.clamped[0]
             print(f"TFS tracking: {len(tt.clamped)} points beyond the stage range, stage held at {zc1:.1f} mm "
                   f"(needed {zr1:.1f} at {e1:.1f} eV; expected beam about {w1:.0f} um there)")
-        print(f"TFS tracking: stage {zs[0]:.1f} -> {zs[-1]:.1f} mm over the grid (anchor "
-              f"{tt.anchor[0]:.1f} eV at {tt.anchor[1]:.1f} mm; now {tt.z0:.1f} mm), about {tt.plan()} moves "
-              f"(deadband {tt.dead:g} mm, from below)")
+        print(f"TFS tracking (fly): stage {zs[0]:.1f} -> {zs[-1]:.1f} mm over the grid (anchor "
+              f"{tt.anchor[0]:.1f} eV at {tt.anchor[1]:.1f} mm; now {tt.z0:.1f} mm); {tt.plan()} non-blocking "
+              f"commands, nothing waits for the stage")
     else:
         a = getattr(x.profile, 'tfs_focus_anchor', None)
         if a:
@@ -377,14 +388,19 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
               flush=True)
         for i, e in enumerate(grid):
             print(f"  {i + 1:3d}/{len(grid):<3d}  {e:8.2f}  moving ...", end='\r', flush=True)
+            if tt:
+                tt.goto(e, i)                          # non-blocking: the stage moves while the DCCM moves
             m = dccm_from_below(d, e - off, back=approach_eV, last=last_sp) if move_dccm else {}
             last_sp = e - off
             e_set1 = (e - off + so) if move_dccm else e
             th = trk.goto(e) if trk else ''
-            tz = tt.goto(e, i) if tt else ''
 
             w = vr.write(e_set1, settle_s=settle)
             t0 = time.time()
+            tz = ''
+            if tt:
+                tz = round(float(tt.stage.position), 3)      # readback at dwell start
+                tt.check(e)
             rd = {}
             try:                                   # dwell = a live CA mean of the monitor / gas detector
                 rd = d.read_mean(mon_pv, x.profile.gas_detector_pv, dws[i]) if mon_pv else {}
