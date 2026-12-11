@@ -59,6 +59,28 @@ class BashUtilities:
         Open MotorMemory GUI (save/restore motor positions)
     lclsmap(debug) : None
         Open LCLS map EDM screen (lclsMapCUD)
+    mfxhome(debug) : None
+        Open MFX Home EDM screen
+    lfehome(debug) : None
+        Open LFE Home PyDM screen
+    melange(layout, launch_missing, config, debug) : None
+        Open Melange console window layout manager
+    mfx_recover(mode) : None
+        Relaunch standard MFX GUIs after a crash (interactive)
+    ibad(no_eyes, no_shake, size, colors, debug) : None
+        Open ibad pointer-watching eyes and mouse-finder beacon
+    ibad_find() : None
+        Flash the ibad beacon at the pointer
+    ibad_quit() : None
+        Stop the running ibad
+    jf16m(debug) : None
+        Open Jungfrau 16M power EDM screen
+    gas_detector_striptool(config, debug) : None
+        Open gas detector energy StripTool
+    hxsss_align(debug) : None
+        Open HXSSS alignment GUI
+    restart_terminal(confirm) : None
+        Log out of the console desktop session (closes everything)
 
     Examples
     --------
@@ -1083,6 +1105,589 @@ class BashUtilities:
             )
         logger.info("LCLS map launched")
 
+    def mfxhome(self, debug: bool = False):
+        """
+        Open the MFX Home EDM screen.
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system).
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/mfxhome
+          -> /reg/g/pcds/epics-dev/screens/edm/mfx/current/mfxhome
+        - Sources epicsenv-cur.sh and opens MFXHome.edl
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the EDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.mfxhome()
+        """
+        logger.info("Opening MFX Home")
+
+        cmd = "/cds/home/opr/mfxopr/bin/mfxhome"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("MFX Home launched")
+
+    def lfehome(self, debug: bool = False):
+        """
+        Open the LFE Home PyDM screen.
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system) until
+            the window is closed. If False (default), run in the
+            background (Popen) with output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/group/pcds/pyps/config/lfe/lfe_home.sh
+          (same script as the PCDS 'lfe' shell shortcut)
+        - Activates pixi env ctrlenv-lucid/latest-released
+        - Opens /cds/group/pcds/epics-dev/screens/pydm/lfe/lfe_home.ui
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the PyDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.lfehome()
+        """
+        logger.info("Opening LFE Home")
+
+        cmd = "/cds/group/pcds/pyps/config/lfe/lfe_home.sh"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("LFE Home launched")
+
+    def melange(
+        self,
+        layout: Optional[str] = None,
+        launch_missing: bool = False,
+        config: Optional[str] = None,
+        debug: bool = False,
+    ):
+        """
+        Open Melange to arrange the console's operator windows into layouts.
+
+        Parameters
+        ----------
+        layout : str, optional
+            Saved layout name or layout file to load at start
+        launch_missing : bool, optional
+            With layout, start the config entry of every slot that
+            found no window (default: False)
+        config : str, optional
+            Alternative launcher config file
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system) until
+            Melange quits. If False (default), run in the background
+            (Popen) with output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /sdf/home/m/mfxopr/bin/melange
+          -> /sdf/home/l/lbgee/Melange/bin/melange
+        - Sources the MFX lcls2 env (lcls2_101526/setup_env.sh)
+
+        Requirements:
+        - Must run on the console's own desktop session (KDE/KWin).
+          Over ssh there is no session bus and Melange exits with
+          status 2. Background mode hides that error, so use
+          debug=True if no window appears.
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.melange()
+
+        Load a saved layout and start its missing programs:
+        >>> bs.melange(layout="default", launch_missing=True)
+        """
+        import shlex
+
+        logger.info("Opening Melange")
+
+        cmd = "/sdf/home/m/mfxopr/bin/melange"
+        if layout is not None:
+            cmd += f" --layout {shlex.quote(layout)}"
+            if launch_missing:
+                cmd += " --launch-missing"
+        elif launch_missing:
+            logger.warning("launch_missing ignored: it needs a layout")
+        if config is not None:
+            cmd += f" --config {shlex.quote(config)}"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("Melange launched")
+
+    def mfx_recover(self, mode: str = "xlj"):
+        """
+        Relaunch the standard MFX GUIs after a console crash/logout.
+
+        Runs interactively in the foreground: it waits for Enter and
+        asks whether to restart the DAQ, so this call blocks until the
+        script finishes.
+
+        Parameters
+        ----------
+        mode : str, optional
+            Camera viewer set to open: "xlj" liquid jet (default) or
+            "dot" droplet-on-tape (no cameras configured yet)
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /sdf/home/m/mfxopr/bin/mfx_recover
+          -> /sdf/home/l/lbgee/bin/mfx_recover.sh
+
+        Order:
+        1. Melange (waits up to 90 s for its window)
+        2. Press Enter, then answer whether to restart the DAQ
+        3. Camera viewers for mode, gas detector striptool, mfxhome,
+           camViewer_L, eloggrabber, motormemory, lclsmap, PPS touch
+           panel, Chrome
+        4. Three new mfx3 (hutch-python) terminals
+        5. restartdaq in the foreground, if requested
+
+        GUIs are started detached, with logs in /tmp/mfx_recover_$USER/.
+
+        Requirements:
+        - Run on the console's own desktop session (Melange needs it)
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.mfx_recover()
+
+        Droplet-on-tape cameras:
+        >>> bs.mfx_recover(mode="dot")
+        """
+        import shlex
+
+        logger.info("Running MFX recovery")
+
+        cmd = (
+            "env -u PYTHONPATH /sdf/home/m/mfxopr/bin/mfx_recover"
+            f" {shlex.quote(mode)}"
+        )
+
+        logger.warning(cmd)
+
+        os.system(cmd)
+
+        logger.info("MFX recovery finished")
+
+    def ibad(
+        self,
+        no_eyes: bool = False,
+        no_shake: bool = False,
+        size: Optional[int] = None,
+        colors: Optional[str] = None,
+        debug: bool = False,
+    ):
+        """
+        Open ibad, the pointer-watching eyes and mouse-finder beacon.
+
+        Shaking the mouse flashes a beacon where the pointer is. Only
+        one ibad runs per login: if one is already running, this just
+        flashes its beacon.
+
+        Parameters
+        ----------
+        no_eyes : bool, optional
+            Beacon only, no eyes (default: False)
+        no_shake : bool, optional
+            Don't flash the beacon on mouse shake (default: False)
+        size : int, optional
+            Eye width in px, 60 to 900
+        colors : str, optional
+            Colour set: "blue", "green", "red", "classic" or "contrast"
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system) until
+            ibad quits. If False (default), run in the background
+            (Popen) with output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /sdf/home/m/mfxopr/bin/ibad -> /sdf/home/l/lbgee/ibad/bin/ibad
+        - Sources the MFX lcls2 env (lcls2_101526/setup_env.sh)
+
+        Requirements:
+        - Run on the console's own desktop session, not over ssh
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.ibad()
+
+        Beacon only:
+        >>> bs.ibad(no_eyes=True)
+
+        See Also
+        --------
+        ibad_find : Flash the beacon on the running ibad
+        ibad_quit : Stop the running ibad
+        """
+        import shlex
+
+        logger.info("Opening ibad")
+
+        cmd = "/sdf/home/m/mfxopr/bin/ibad"
+        if no_eyes:
+            cmd += " --no-eyes"
+        if no_shake:
+            cmd += " --no-shake"
+        if size is not None:
+            cmd += f" --size {int(size)}"
+        if colors is not None:
+            cmd += f" --colors {shlex.quote(colors)}"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("ibad launched")
+
+    def ibad_find(self):
+        """
+        Flash the ibad beacon at the pointer.
+
+        Starts ibad if it is not already running.
+
+        Returns
+        -------
+        None
+        """
+        logger.info("Flashing ibad beacon")
+
+        cmd = "/sdf/home/m/mfxopr/bin/ibad --find"
+
+        logger.warning(cmd)
+
+        subprocess.Popen(
+            cmd,
+            shell=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def ibad_quit(self):
+        """
+        Stop the running ibad.
+
+        Returns
+        -------
+        None
+        """
+        logger.info("Stopping ibad")
+
+        cmd = "/sdf/home/m/mfxopr/bin/ibad --quit"
+
+        logger.warning(cmd)
+
+        os.system(cmd)
+
+        logger.info("ibad stopped")
+
+    def jf16m(self, debug: bool = False):
+        """
+        Open the Jungfrau 16M power EDM screen.
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run in the foreground (os.system) so errors show.
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/jf16m -> ddamiani's jungfrau4m IOC
+          iocBoot/ioc-mfx-jf16m/edm-ioc-mfx-jf16m.cmd
+        - Opens jungfrau16M_power_asc.edl with IOC=IOC:MFX:JF16M,
+          DET=MFX:JF16M
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the EDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.jf16m()
+        """
+        logger.info("Opening Jungfrau 16M screen")
+
+        cmd = "/cds/home/opr/mfxopr/bin/jf16m"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("Jungfrau 16M screen launched")
+
+    def gas_detector_striptool(self, config: str = "default", debug: bool = False):
+        """
+        Open a StripTool window of the gas detector energies.
+
+        Parameters
+        ----------
+        config : str, optional
+            StripTool config: "default" (gdet2.stp), "fast"
+            (gdet_fast.stp) or "fast_20pC" (gdet_fast_20pC.stp)
+        debug : bool, optional
+            If True, run in the foreground (os.system) so errors show.
+            If False (default), run in the background (Popen) with
+            output suppressed.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If config is not one of the above
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/gas_detector_striptool
+        - Config files in /reg/neh/operator/cxiopr/striptoolfiles/
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the StripTool GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.gas_detector_striptool()
+
+        Fast gas detector config:
+        >>> bs.gas_detector_striptool(config="fast")
+        """
+        flags = {"default": "", "fast": " -f", "fast_20pC": " -p"}
+        if config not in flags:
+            raise ValueError(
+                f"config must be one of {list(flags)}, got {config!r}"
+            )
+
+        logger.info("Opening gas detector StripTool")
+
+        cmd = "/cds/home/opr/mfxopr/bin/gas_detector_striptool" + flags[config]
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("Gas detector StripTool launched")
+
+    def hxsss_align(self, debug: bool = False):
+        """
+        Open the HXSSS alignment GUI.
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system) until
+            the GUI is closed. If False (default), run in the
+            background (Popen) with output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/HXSSS_align
+          -> /cds/home/s/sanghoon/bin/HXSSS_align
+        - Sources psconda.sh, runs
+          ~sanghoon/code/python_gui_tools/hxsss_align.py
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.hxsss_align()
+        """
+        logger.info("Opening HXSSS alignment GUI")
+
+        cmd = "env -u PYTHONPATH /cds/home/opr/mfxopr/bin/HXSSS_align"
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("HXSSS alignment GUI launched")
+
+    def restart_terminal(self, confirm: bool = True):
+        """
+        Log out of the console's KDE desktop session.
+
+        For Wayland/X11 display problems. This closes EVERY window on
+        the console, including this hutch-python session. Use
+        mfx_recover() after logging back in to relaunch the GUIs.
+
+        Parameters
+        ----------
+        confirm : bool, optional
+            If True (default), ask for y/N confirmation first
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /sdf/home/m/mfxopr/bin/restart_terminal.sh
+        - Runs: qdbus-qt5 org.kde.Shutdown /Shutdown logout
+
+        Requirements:
+        - Run on the console's own desktop session, not over ssh
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.restart_terminal()
+
+        See Also
+        --------
+        mfx_recover : Relaunch the standard MFX GUIs
+        """
+        if confirm:
+            ans = input(
+                "Log out of the desktop session? This closes every window, "
+                "including hutch-python. [y/N] "
+            )
+            if ans.strip().lower() not in ("y", "yes"):
+                logger.info("Logout cancelled")
+                return
+
+        logger.info("Logging out of desktop session")
+
+        cmd = "/sdf/home/m/mfxopr/bin/restart_terminal.sh"
+
+        logger.warning(cmd)
+
+        os.system(cmd)
+
     def grabber(self):
         """
         Launch elog grabber utility.
@@ -1565,6 +2170,74 @@ def motormemory(file: Optional[str] = None, hutch: str = "MFX", debug: bool = Fa
 def lclsmap(debug: bool = False):
     """Open LCLS map. See BashUtilities.lclsmap()."""
     bs.lclsmap(debug=debug)
+
+
+def mfxhome(debug: bool = False):
+    """Open MFX Home. See BashUtilities.mfxhome()."""
+    bs.mfxhome(debug=debug)
+
+
+def lfehome(debug: bool = False):
+    """Open LFE Home. See BashUtilities.lfehome()."""
+    bs.lfehome(debug=debug)
+
+
+def melange(
+    layout: Optional[str] = None,
+    launch_missing: bool = False,
+    config: Optional[str] = None,
+    debug: bool = False,
+):
+    """Open Melange. See BashUtilities.melange()."""
+    bs.melange(
+        layout=layout, launch_missing=launch_missing, config=config, debug=debug
+    )
+
+
+def mfx_recover(mode: str = "xlj"):
+    """Relaunch MFX GUIs after a crash. See BashUtilities.mfx_recover()."""
+    bs.mfx_recover(mode=mode)
+
+
+def ibad(
+    no_eyes: bool = False,
+    no_shake: bool = False,
+    size: Optional[int] = None,
+    colors: Optional[str] = None,
+    debug: bool = False,
+):
+    """Open ibad. See BashUtilities.ibad()."""
+    bs.ibad(no_eyes=no_eyes, no_shake=no_shake, size=size, colors=colors, debug=debug)
+
+
+def ibad_find():
+    """Flash the ibad beacon. See BashUtilities.ibad_find()."""
+    bs.ibad_find()
+
+
+def ibad_quit():
+    """Stop ibad. See BashUtilities.ibad_quit()."""
+    bs.ibad_quit()
+
+
+def jf16m(debug: bool = False):
+    """Open Jungfrau 16M screen. See BashUtilities.jf16m()."""
+    bs.jf16m(debug=debug)
+
+
+def gas_detector_striptool(config: str = "default", debug: bool = False):
+    """Open gas detector StripTool. See BashUtilities.gas_detector_striptool()."""
+    bs.gas_detector_striptool(config=config, debug=debug)
+
+
+def hxsss_align(debug: bool = False):
+    """Open HXSSS alignment GUI. See BashUtilities.hxsss_align()."""
+    bs.hxsss_align(debug=debug)
+
+
+def restart_terminal(confirm: bool = True):
+    """Log out of the desktop session. See BashUtilities.restart_terminal()."""
+    bs.restart_terminal(confirm=confirm)
 
 
 def cleanup_shm():
