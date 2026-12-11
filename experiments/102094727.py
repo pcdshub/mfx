@@ -174,7 +174,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
-            x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments, ACR sets K by hand at each segment
+            x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments (stretch goal); the code writes K (SET2) per segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
             x.xrt_foil_scan()  Fe foil out/in fine scan on the XRT (DCCM in; OK during a hutch access)
  phase D    x.s1_check() x.d1_seeded() x.d3_subscan_map() x.acceptance() x.repeatability() x.xanes(n, k_request=None)
@@ -470,7 +470,7 @@ class User:
         def deadline():
             dl = calib.seeding_deadline(self.shift_id, SHIFTS)
             if dl is None:
-                return 'n/a (TEST id)'
+                return 'none (PI 12-10: no seeding deadline)' if not calib.SEEDING_DEADLINE_ON else 'n/a (TEST id)'
             left = (dl - calib.to_local(now)).total_seconds() / 3600
             if not calib.TIME_GUARDS:
                 return (f"{dl:%m-%d %H:%M} ({'passed' if left < 0 else '%.1f h left' % left}; time guards OFF: "
@@ -568,7 +568,8 @@ class User:
             self.writer.request(f'set_shift {shift_id}')
             a, b = calib.shift_window(shift_id, SHIFTS)
             dl = calib.seeding_deadline(shift_id, SHIFTS)
-            print(f"DONE shift {shift_id}: {a:%m-%d %H:%M} - {b:%m-%d %H:%M}, seeding deadline {dl:%m-%d %H:%M}")
+            print(f"DONE shift {shift_id}: {a:%m-%d %H:%M} - {b:%m-%d %H:%M}, seeding deadline "
+                  + (f"{dl:%m-%d %H:%M}" if dl is not None else 'none'))
         except Exception as e:
             print(f"FAIL set_shift: {e}")
 
@@ -918,9 +919,9 @@ class User:
         return self._s3('exafs_plan', **grid_kw)
 
     def exafs(self, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
-        """EXAFS in K segments: ACR sets each K request by hand (prompted; the code never writes SET2), overlap,
-        basic_xanes with per-point dwell and TFS tracking (held at the stage end beyond its range). One run per
-        segment (< 8 min). start_segment= resumes; dry=True prints the plan."""
+        """EXAFS in K segments (stretch goal): the code writes each K request (SET2, from below, AO805 watched;
+        needs x.first_use_k this shift), overlap, basic_xanes with per-point dwell and TFS tracking (held at the
+        stage end beyond its range). One run per segment (< 8 min). start_segment= resumes; dry=True prints the plan."""
         return self._s3('exafs', tfs=tfs, overlap=overlap, start_segment=start_segment, dry=dry, **grid_kw)
 
     def xrt_foil_scan(self, grid=None, dwell=2.0):

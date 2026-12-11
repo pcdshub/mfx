@@ -67,6 +67,7 @@ SEEDING_DEADLINE_H = 6.0                  # D31
 AUTO_BEFORE_H = 2.0                       # current_shift: window from start - 2 h
 AUTO_AFTER_H = 1.0                        # ... to end + 1 h (02 4.1)
 TIME_GUARDS = False                       # PI 12-04: no refusals by time of day (shift window, deadline)
+SEEDING_DEADLINE_ON = False               # PI 12-10: there is no seeding deadline (seeded no matter what)
 SET_SHIFT_BEFORE_H = 6.0                  # x.set_shift: start - 6 h (ASSUMED, 5.1)
 SET_SHIFT_AFTER_H = 2.0                   # ... to end + 2 h
 HINT_WITHIN_H = 12.0                      # TEST id: print x.set_shift(...) if a window starts within 12 h
@@ -108,7 +109,7 @@ def shift_window(shift_id: str, shifts=None) -> Tuple[_dt.datetime, _dt.datetime
 def seeding_deadline(shift_id: str, shifts=None) -> Optional[_dt.datetime]:
     """Shift end - SEEDING_DEADLINE_H (D31); None for TEST/DRYRUN ids."""
     shifts = SHIFTS if shifts is None else shifts
-    if shift_id not in shifts:
+    if not SEEDING_DEADLINE_ON or shift_id not in shifts:
         return None
     return shift_window(shift_id, shifts)[1] - _dt.timedelta(hours=SEEDING_DEADLINE_H)
 

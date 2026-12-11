@@ -697,7 +697,7 @@ def first_use_k(devices, ask, acr_list=None, target: Optional[float] = None,
         d['reason'] = '; '.join(problems) + ". Use x.first_use_k(target=<list point>)"
         return rec
     if not _ask_yes(ask, f"First use of SET2: one K request {set2:.1f} -> {target:.1f} eV. "
-                         f"ACR informed, beam on? Type yes: "):
+                         f"beam on? Type yes: "):
         d['reason'] = 'not confirmed'
         return rec
     targets = [target] if target > set2 else [target - K_APPROACH_EV, target]

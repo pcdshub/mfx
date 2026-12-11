@@ -5,8 +5,9 @@ x.ab_compare()   timed blocks (SASE / seeded / crystal out) at one DCCM energy, 
 x.seed_check()   seed crystal pitch / X / Y / yaw and chicane against the 12-06 values and the pitch-vs-SET1 fit;
                  whether the pitch follows SET1 (archiver, last 30 min).
 x.exafs_plan()   EXAFS grid (XANES part + k-space part), split in K segments (+-40 eV K window, < 8 min per run).
-x.exafs()        runs the segments: ACR sets each K request by hand (the code never writes SET2), overlap,
-                 basic_xanes with per-point dwell and TFS tracking (held at the stage end beyond its range).
+x.exafs()        runs the segments (stretch goal): the code writes each K request (SET2 through request_k, from
+                 below, AO805 watched; PI 12-10: we control K), overlap, basic_xanes with per-point dwell and TFS
+                 tracking (held at the stage end beyond its range).
 """
 import csv
 import json
@@ -315,18 +316,37 @@ def exafs_plan(x, quiet=False, **grid_kw):
 
 def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
     """EXAFS in K segments (one DAQ run each, < 8 min). For each segment: if its SET1 range leaves the present
-    K window, the operator has ACR set the K request by hand (KRequest.manual: the code never writes SET2) and
-    confirms seeding; x.goto(first energy); overlap (+-6 eV, seed offset updated); basic_xanes on the segment with
-    per-point dwell and TFS tracking (held at the stage end beyond its range). Stops on an incomplete scan or
-    'stop'. start_segment= resumes. Grid options: see exafs_grid (k_max=8 -> 7356 eV)."""
+    K window, the code writes the K request (KRequest.place: K - 5 eV then K, through request_k, AO805 watched);
+    x.goto(first energy); overlap (+-6 eV, seed offset updated); basic_xanes on the segment with per-point dwell
+    and TFS tracking (held at the stage end beyond its range). Needs the K lock open (x.first_use_k this shift)
+    and K max (mfx.undulator_timing.K_MAX_EV) above the highest K request; offers to raise K max. Stops on an
+    incomplete scan, an overlap with no peak, or Ctrl-C. start_segment= resumes. Grid: see exafs_grid."""
+    import mfx.undulator_timing as ut
     d, p = x.dev, x.profile
     segs = exafs_plan(x, **dict(grid_kw))
     if dry:
         return segs
+    try:
+        k_open = d.interlock.is_open('k')
+    except Exception:
+        k_open = False
+    if not k_open:
+        print("EXAFS: the K lock is closed this session: run x.first_use_k() first (one K request and back, AO805 "
+              "checked), then x.exafs() again")
+        return None
+    k_need = max(s['k_request'] for s in segs[int(start_segment):])
+    if ut.K_MAX_EV < k_need:
+        lo, hi, step = ut.ACR_LIST_EV
+        hi_new = max(hi, lo + step * math.ceil((k_need - lo) / step))
+        if _ask(x, f"K max is {ut.K_MAX_EV:.1f} eV, the EXAFS needs K up to {k_need:.1f} eV. Raise the K list to "
+                   f"{lo:.1f}-{hi_new:.1f} eV / K max {hi_new:.1f} eV? yes/no: ") != 'yes':
+            print("EXAFS: not started (K max)")
+            return None
+        print(f"K list / K max now {ut.set_acr_list(lo, hi_new, step, k_max=hi_new)}")
     if tfs and not getattr(p, 'tfs_focus_anchor', None):
         print("EXAFS: no TFS anchor this shift: running with the stage fixed")
         tfs = False
-    if _ask(x, f"Start EXAFS segments {start_segment}-{len(segs) - 1} (K changes by ACR)? yes/no: ") != 'yes':
+    if _ask(x, f"Start EXAFS segments {start_segment}-{len(segs) - 1} (the code moves K at each segment)? yes/no: ") != 'yes':
         print("EXAFS: not started")
         return None
     kr = KRequest(d)
@@ -340,9 +360,9 @@ def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
             margin = p.k_window_half_eV - 5.0
             if not (k_now == k_now and lo >= k_now - margin and hi <= k_now + margin):
                 print(f"\n=== EXAFS segment {i}: K request {k_now:.1f} -> {s['k_request']:.1f} eV (SET1 {lo:.1f}-{hi:.1f}) ===")
-                kr.manual(s['k_request'], getattr(x, '_ask', input))
-                if _ask(x, "Seeding OK at the new K (ACR re-peaked if needed)? Enter = yes, 'stop' ends: ") == 'stop':
-                    break
+                t0 = time.time()
+                kr.place(s['k_request'])
+                print(f"K request {kr.get():.1f} eV done in {time.time() - t0:.0f} s")
             else:
                 print(f"\n=== EXAFS segment {i}: K request stays {k_now:.1f} eV (SET1 {lo:.1f}-{hi:.1f}) ===")
             basic.goto(x, s['E'][0])
@@ -350,7 +370,9 @@ def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
                 so = float(getattr(x.profile, 'seed_offset_eV', 0.0) or 0.0)
                 ov = basic.overlap(x, half=6.0, step=0.5, read_s=2.0, centre=d.dccm_rbv_eV()[0] + so)
                 if not ov or ov.get('peak_set1_eV') is None:
-                    if _ask(x, "overlap found no peak: 'go' scans with the old seed offset, anything else stops: ") != 'go':
+                    if _ask(x, "overlap found no peak (seeding lost at this K?): 'go' scans with the old seed offset, "
+                               "anything else stops: ") != 'go':
+                        print(f"EXAFS: stopped at segment {i} (resume with start_segment={i})")
                         break
             r = basic.basic_xanes(x, grid=s['E'], dwell=s['dwell'], tfs=tfs, tfs_clamp=True) or {}
             done.append(dict(segment=i, run=r.get('run'), status=r.get('status'), k_request=kr.get(),
