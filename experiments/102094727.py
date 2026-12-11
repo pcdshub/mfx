@@ -173,7 +173,8 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
- XRT cal    (pink, slits closed) x.xrt_rock()  then (slits open) x.xrt_calibrate_foil()  -> offset, reference, map
+ XRT cal    x.xrt_calibrate(7120)  (pink: best guess, slits closed -> rock, slits open -> foil, re-centre); parts:
+            x.xrt_goto_guess(E) x.xrt_rock() x.xrt_calibrate_foil()
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
             x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments (stretch goal); the code writes K (SET2) per segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
@@ -908,6 +909,16 @@ class User:
         set by ACR ('sase', 'seeded', 'crystal_out'); SASE is centred on the DCCM (SET1 +-10 eV), seeded re-peaked;
         one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
         return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
+
+    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0):
+        """Whole XRT initial calibration at e_eV from a best guess (pink SASE, DCCM OUT): XRT to the GUI
+        position with the last offset, [op] slits closed -> rock, [op] slits open -> Fe foil out/in -> offset;
+        re-centre on the measured e_eV and foil check again if more than 1 eV off. Prompts at each hand step."""
+        return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil)
+
+    def xrt_goto_guess(self, e_eV=7120.0, offset_deg=None, move=True):
+        """XRT to the GUI position for e_eV with the crystal angle offset (default: this shift's, else -1.84)."""
+        return self._s3('xrt_goto_guess', e_eV=e_eV, offset_deg=offset_deg, move=move)
 
     def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True):
         """XRT crystal rocking scan for the slitted pink beam (FEE slits closed horizontally, line centred on the

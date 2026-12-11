@@ -468,13 +468,16 @@ def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash
 
 def _edge_px(prof_out, prof_in, frac=0.2, smooth=9):
     """Fe edge pixel from foil OUT / IN projections: mu = -ln(in/out) where out > frac*max, smoothed; the edge is
-    the maximum of dmu/dpx (energy rises with pixel), refined by a parabola. Returns (px, jump, mu, ok_mask)."""
+    the maximum of dmu/dpx after Gaussian smoothing (energy rises with pixel), refined by a parabola. Returns (px, jump, mu, ok_mask)."""
     import numpy as np
     o, i = np.asarray(prof_out, float), np.asarray(prof_in, float)
     ok = (o > frac * np.nanmax(o)) & (i > 0)
     mu = np.full(len(o), np.nan)
     mu[ok] = -np.log(i[ok] / o[ok])
-    k = np.ones(smooth) / smooth
+    sg = max(smooth / 3.0, 1.0)                       # Gaussian kernel: a box gives a flat-topped derivative
+    kx = np.arange(-int(4 * sg), int(4 * sg) + 1)
+    k = np.exp(-0.5 * (kx / sg) ** 2)
+    k /= k.sum()
     ms = np.convolve(np.nan_to_num(mu, nan=np.nanmedian(mu[ok]) if ok.any() else 0.0), k, 'same')
     ms[~ok] = np.nan
     g = np.gradient(ms)
@@ -555,3 +558,71 @@ def xrt_calibrate_foil(x, frames=100, disp=None, px_center=None, apply=True, min
     x.log(txt)
     return dict(edge_px=px, jump=jump, e_center=e_c, offset_deg=off, gui_energy=e_gui, applied=bool(apply and not probs),
                 problems=probs, file=str(out))
+
+
+def xrt_gui_positions(e_eV, offset_deg):
+    """XRT GUI positions (mfx/xrt_spec.py): crystal th with the offset; camera arm tth and camy without it."""
+    E = float(e_eV) / 1000.0
+    th0 = 140.08 - 21.2 * E + 1.02 * E * E
+    return dict(th=th0 + float(offset_deg), tth=-1.91 + 2 * th0, camy=-4.72 - 0.111 * E)
+
+
+def xrt_goto_guess(x, e_eV=7120.0, offset_deg=None, backlash=0.05, move=True):
+    """Put the XRT where the GUI puts e_eV with the given crystal angle offset (default: this shift's profile
+    value, else the last one, -1.84 deg on 12/6). Each axis from below. Explicit call: allowed with the XRT
+    locked. This is a best guess: the energy at the camera centre is measured afterwards (x.xrt_calibrate)."""
+    off = float(x.profile.xrt_crystal_offset_deg if offset_deg is None else offset_deg)
+    t = xrt_gui_positions(e_eV, off)
+    h = x.dev.xrt.hxrsss
+    print(f"XRT best guess for {float(e_eV):.1f} eV (offset {off:+.3f} deg): th {h.th.position:.4f} -> {t['th']:.4f}, "
+          f"tth {h.tth.position:.4f} -> {t['tth']:.4f}, camy {h.camy.position:.4f} -> {t['camy']:.4f}")
+    if not move:
+        return t
+    for ax, key, b in ((h.th, 'th', backlash), (h.tth, 'tth', backlash), (h.camy, 'camy', 0.01)):
+        ax.move(t[key] - b, wait=True, timeout=120)
+        ax.move(t[key], wait=True, timeout=120)
+    return dict(th=float(h.th.position), tth=float(h.tth.position), camy=float(h.camy.position), offset=off)
+
+
+def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.0, frames=100, set1_foil=7115.0):
+    """Whole XRT initial calibration at e_eV (pink SASE, DCCM OUT), from a best guess of where e_eV is:
+      1. XRT to the GUI position for e_eV with the last offset (x.xrt_goto_guess)
+      2. [op] FEE slits closed horizontally, line centred on the camera -> x.xrt_rock() (crystal maximised)
+      3. [op] slits open; SET1 to set1_foil so the SASE covers the Fe edge -> x.xrt_calibrate_foil()
+         (edge px = 7111.2 eV -> energy at the camera centre -> crystal angle offset)
+      4. if the camera centre is more than recentre_tol_eV from e_eV: XRT to the GUI position for e_eV with the
+         MEASURED offset, and the foil again at that position (map and reference re-anchored), so the camera
+         centre is e_eV in real energy. SET1 back to e_eV at the end.
+    Each operator step is a prompt ('stop' ends). Returns the last calibration."""
+    from .requests import VernierRequest
+    if x.dev.dccm_state() == 'IN':
+        print("xrt_calibrate: the DCCM is IN; this is the pink-beam calibration. Remove the DCCM first.")
+        return None
+    vr = VernierRequest(x.dev, x.dev.clock)
+    basic.goto(x, e_eV)
+    xrt_goto_guess(x, e_eV, offset_deg)
+    if rock:
+        if _ask(x, "[op] Close the FEE slits horizontally (~0.1-0.2 mm) and centre the line on the XRT camera. "
+                   "Enter to rock the crystal, 'skip' to skip, 'stop' to end: ") == 'stop':
+            return None
+        else:
+            r = xrt_rock(x)
+            if r and r.get('edge'):
+                r = xrt_rock(x)
+            xrt_rock(x, half=0.03, step=0.002)
+    if _ask(x, f"[op] Open the FEE slits again. Enter to go to SET1 {set1_foil:.1f} and take the Fe foil "
+               f"out/in, 'stop' to end: ") == 'stop':
+        return None
+    basic.goto(x, set1_foil)
+    cal = xrt_calibrate_foil(x, frames=frames)
+    if cal and cal.get('applied') and abs(cal['e_center'] - float(e_eV)) > recentre_tol_eV:
+        print(f"camera centre is {cal['e_center']:.2f} eV, not {float(e_eV):.1f}: re-centring with the measured "
+              f"offset {cal['offset_deg']:+.3f} deg and checking with the foil again")
+        xrt_goto_guess(x, e_eV, cal['offset_deg'])
+        cal = xrt_calibrate_foil(x, frames=frames)
+    vr.write(float(e_eV) - 1.0)
+    vr.write(float(e_eV), settle_s=0.3)
+    if cal and cal.get('applied'):
+        x.log(f"XRT calibrated at {float(e_eV):.1f} eV: camera centre {cal['e_center']:.2f} eV, crystal angle offset "
+              f"{cal['offset_deg']:+.3f} deg, Fe edge px {cal['edge_px']:.1f}. The XRT stays here for the shift.")
+    return cal
