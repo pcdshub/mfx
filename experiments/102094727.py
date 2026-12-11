@@ -919,8 +919,8 @@ class User:
         position with the crystal angle offset, FEE slits closed horizontally to slit_mm (0-1 mm; 0 = the PI's
         SL1L0 gap of 25 um, nominal reading '0'; the code moves sl1l0 when it may and puts the width back;
         slit_mm=None, no write access or slits already narrow: [op] by hand) -> rock -> [op] Enter with the slits
-        open -> Fe foil out/in -> camera-centre energy, pixel map and reference (the map follows tth; no re-centre,
-        the offset stays). Prompts at each step."""
+        open (asked again while they read < 1 mm; 'narrow' goes on) -> Fe foil out/in -> camera-centre energy, pixel
+        map and reference (the map follows tth; no re-centre, the offset stays). Prompts at each step."""
         return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil,
                         slit_mm=slit_mm)
 
@@ -936,9 +936,10 @@ class User:
         return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak, slit_mm=slit_mm)
 
     def fee_slits(self, xwidth=None, force=False):
-        """FEE power slits SL1L0 (sl1l0): no argument prints the x / y widths and the x centre (read only) and
-        whether this session may move the x width; xwidth=<mm> (0-12, else force=True) moves the horizontal width
-        and waits (vertical untouched; the PLC moves only on a changed request, the code handles that)."""
+        """FEE power slits SL1L0 (sl1l0): no argument prints the x / y widths, the x centre and the blade DMOVs (read
+        only), a request the PLC lost or refused, and whether this session may move the x width; xwidth=<mm> (0-12,
+        else force=True) waits for the blades, moves the horizontal width and waits (vertical untouched; the PLC
+        moves only on a changed request, the code handles that). The way back after a Ctrl-C: x.fee_slits(<mm>)."""
         return self._s3('fee_slits', xwidth=xwidth, force=force)
 
     def xrt_line(self, frames=20, offset_eV=None):

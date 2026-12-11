@@ -15,6 +15,7 @@ import math
 import time
 import urllib.parse
 import urllib.request
+import weakref
 
 from . import basic
 from .requests import KRequest, VernierRequest
@@ -408,7 +409,9 @@ def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
 # is not used (pcdsdevices 11.2.0 never writes it), nothing stops them on Ctrl-C, and the IOC polls the blade DMOVs
 # and ACTUAL_XWIDTH separately at ~1 Hz. So the code never writes while the blades move, never re-writes the held
 # request and judges a move on fresh reads (not PVPositioner.move: it needs DMOV 1->0->1 and misses short moves).
-# The pswww eLog post has no timeout: no x.log while the code has the slits narrowed (held, posted after).
+# Right after a write the IOC can still show the state before it for over 1 s (archiver 12-11: DMOV 0 posted 1.09 and
+# 1.17 s after a write, 2 of 9 writes): no idle / done judgement on reads earlier than FEE_SLIT_TAKEN_S after it.
+# The pswww eLog post has no timeout: no x.log while the slits read narrowed (held, posted once they read open).
 
 E_FE = 7111.2
 XRT_TTH_CENTRE_OFFSET_EV = -4.5   # camera centre real energy - GUI energy of tth (12-11 run 84; 12-06 -5.3)
@@ -422,7 +425,10 @@ FEE_SLIT_XCEN_TOL_MM = 0.02   # XCEN_REQ vs the actual x centre (the PLC centres
 FEE_SLIT_SPEED_MM_S = 0.36    # x width speed (archiver 12-11: 10.0 -> 0.0 mm in ~27 s)
 FEE_SLIT_BASE_S = 10.0        # move bound: FEE_SLIT_BASE_S + 1.5 x the travel time
 FEE_SLIT_POLL_S = 0.5         # read period during a move
-FEE_SLIT_IDLE_S = 1.1         # > one IOC poll: idle = DMOV 1 and the readback unchanged over reads this far apart
+FEE_SLIT_IDLE_S = 1.1         # > one IOC poll: idle = DMOV 1 and the readback unchanged on 3 reads this far apart
+FEE_SLIT_TAKEN_S = 2.5        # after this code's XWID_REQ write, reads are trusted from this long on (> 2 x 1.17 s)
+FEE_SLIT_SAY_S = 5.0          # a progress line this often while waiting for the blades to stop
+_SLIT_WRITES = weakref.WeakKeyDictionary()     # slits object -> (time, value) of this code's last XWID_REQ write
 
 
 def _get(obj, path=''):
@@ -501,28 +507,57 @@ def _slits(x):
     return s, ''
 
 
+def _slit_wrote(x, s, value):
+    """Note this code's XWID_REQ write to s (now, value): the IOC can show the state before it for over 1 s."""
+    try:
+        _SLIT_WRITES[s] = (x.dev.clock.time(), float(value))
+    except TypeError:                   # not usable as a weak key: no note, no wait
+        pass
+
+
+def _slit_recent(x, s):
+    """(age s, value) of this code's last XWID_REQ write to s while under FEE_SLIT_TAKEN_S old, else (None, None)."""
+    try:
+        t, v = _SLIT_WRITES.get(s, (None, None))
+    except TypeError:
+        return None, None
+    age = None if t is None else x.dev.clock.time() - t
+    return (age, v) if age is not None and 0.0 <= age < FEE_SLIT_TAKEN_S else (None, None)
+
+
 def _slit_wait_idle(x, s, timeout=None):
-    """Wait (bounded) until the x blades are idle: N and S DMOV 1 and the x width readback unchanged on two fresh
-    reads FEE_SLIT_IDLE_S apart. Returns the readback; RuntimeError when still moving after timeout."""
+    """Wait (bounded) until the x blades are idle: not before FEE_SLIT_TAKEN_S after this code's last XWID_REQ write
+    (until then the IOC can show the state before it), then N and S DMOV 1 and the x width readback unchanged on
+    three fresh reads FEE_SLIT_IDLE_S apart (two IOC polls). A line every FEE_SLIT_SAY_S while they move. Returns the
+    readback; RuntimeError when still moving after timeout."""
     clk = x.dev.clock
+    age, _ = _slit_recent(x, s)
+    if age is not None:
+        clk.sleep(FEE_SLIT_TAKEN_S - age)
     tmo = _slit_timeout(FEE_SLIT_MAX_MM) if timeout is None else float(timeout)
-    t_end = clk.time() + tmo
-    rb, dn, ds, _ = _slit_read(s)
+    t0 = t_say = clk.time()
+    reads = [_slit_read(s)]
     while True:
         clk.sleep(FEE_SLIT_IDLE_S)
-        rb2, dn2, ds2, _ = _slit_read(s)
-        if dn == ds == dn2 == ds2 == 1 and abs(rb2 - rb) <= 0.005:
-            return rb2
-        if clk.time() > t_end:
-            raise RuntimeError(f"FEE slits not idle after {tmo:.0f} s (x width {rb2:.3f} mm, DMOV N/S {dn2:g}/{ds2:g})")
-        rb, dn, ds = rb2, dn2, ds2
+        reads = (reads + [_slit_read(s)])[-3:]
+        rb, dn, ds, req = reads[-1]
+        rbs = [r[0] for r in reads]
+        if (len(reads) == 3 and all(r[1] == r[2] == 1 for r in reads) and all(v == v for v in rbs)
+                and max(rbs) - min(rbs) <= 0.005):
+            return rb
+        if clk.time() - t0 > tmo:
+            raise RuntimeError(f"FEE slits not idle after {tmo:.0f} s (x width {rb:.3f} mm, DMOV N/S {dn:g}/{ds:g})")
+        if clk.time() - t_say >= FEE_SLIT_SAY_S:
+            t_say = clk.time()
+            print(f"FEE slits: waiting for the blades to stop: x width {rb:.2f} mm (XWID_REQ {req:.2f}, DMOV N/S "
+                  f"{dn:g}/{ds:g})")
 
 
 def _slit_move(x, s, width_mm, timeout=None, log=None):
     """FEE slit x width to width_mm (vertical untouched) the way the PLC needs it: wait until the blades are idle,
     write XWID_REQ once (width + 0.001 when the PLC already holds width), then poll the readback and the N/S DMOV
-    (fresh reads, counted from one IOC poll after the write) until within max(0.05 mm, 10 %) with both DMOV 1 on
-    two reads running. Within 0.02 mm with the request there: no write. RuntimeError when not there within timeout
+    (fresh reads, from FEE_SLIT_TAKEN_S after the write) until within max(0.05 mm, 10 %) with both DMOV 1 on two
+    reads running. Within 0.02 mm with the request there: no write. RuntimeError when not there within timeout
     (default 10 s + 1.5 x the travel time). log: x.log by default. Returns the readback."""
     clk, log = x.dev.clock, (x.log if log is None else log)
     w = float(width_mm)
@@ -534,12 +569,13 @@ def _slit_move(x, s, width_mm, timeout=None, log=None):
     cmd = w + 0.001 if abs(req - w) <= 1e-4 else w           # an unchanged request does nothing
     tmo = _slit_timeout(w0 - w) if timeout is None else float(timeout)
     print(f"FEE slits: x width {w0:.2f} -> {w:.2f} mm, ~{abs(w0 - w) / FEE_SLIT_SPEED_MM_S + 2:.0f} s, do not Ctrl-C")
+    _slit_wrote(x, s, cmd)                                    # before the put: a Ctrl-C right after it must see it
     s.xwidth.setpoint.put(cmd, wait=False)
     t0, tol, n = clk.time(), _slit_tol(w), 0
     while True:
         clk.sleep(FEE_SLIT_POLL_S)
         rb, dn, ds, _ = _slit_read(s)
-        fresh = clk.time() - t0 >= FEE_SLIT_IDLE_S              # the IOC has polled since the write
+        fresh = clk.time() - t0 >= FEE_SLIT_TAKEN_S             # the PLC has the request and the IOC has polled
         n = n + 1 if (fresh and abs(rb - w) <= tol and dn == 1 and ds == 1) else 0
         if n >= 2:
             break
@@ -550,24 +586,70 @@ def _slit_move(x, s, width_mm, timeout=None, log=None):
     return rb
 
 
-def _slit_hint(s, w):
-    """A by-hand way back to x width w that works on this PLC (it moves only on a CHANGED request)."""
-    req = _get(s, 'xwidth.setpoint')
+def _slit_hint(s, w, req=None):
+    """By-hand ways back to x width w that work on this PLC (it moves only on a CHANGED request and drops one written
+    while the blades move): x.fee_slits(w) first, it waits for the blades and sends a changed value."""
+    req = _get(s, 'xwidth.setpoint') if req is None else req
     v = w if abs(req - w) > 1e-4 else w + 0.001
-    return (f"the FEE slits screen, X width {v:.3f} mm, or {FEE_SLITS_NAME}.xwidth.setpoint.put({v:.3f}) (the PLC "
-            f"moves only on a changed request: XWID_REQ_RBV reads {req:.3f}); then x.fee_slits() to check")
+    return (f"x.fee_slits({w:.2f}) (waits for the blades, then sends a changed request), or after DMOV is 1 the FEE "
+            f"slits screen, X width {v:.3f} mm, or {FEE_SLITS_NAME}.xwidth.setpoint.put({v:.3f}) (XWID_REQ_RBV reads "
+            f"{req:.3f}: the PLC moves only on a changed request); then x.fee_slits() to check")
 
 
-def _slit_restore(x, s, width_mm, log=None):
-    """FEE slit x width back to width_mm, after the blades stop (the PLC finishes any move). Never raises: on failure
-    prints (log=, else print) a by-hand recovery that works on this PLC. Returns True when back."""
+def _slit_state(x, s, w, err=None):
+    """Where the x blades are when width w was not reached (err: why), and the way back that works on this PLC."""
+    rb, dn, ds, req = _slit_read(s)
+    age, v = _slit_recent(x, s)
+    if age is None and not (dn == 0 or ds == 0):
+        return f"x width reads {rb:.3f} mm (DMOV N/S {dn:g}/{ds:g}). By hand: {_slit_hint(s, w, req)}"
+    if age is None and isinstance(err, RuntimeError):         # a move / idle bound passed with a DMOV still 0
+        return (f"DMOV N/S {dn:g}/{ds:g} after the bound (x width {rb:.3f} mm, XWID_REQ {req:.3f}): a blade may be in "
+                f"fault, see the FEE slits screen; x.fee_slits({w:.2f}) once both DMOV read 1")
+    req = req if age is None else v                           # the IOC may not show this code's write yet
+    eta = abs(req - rb) / FEE_SLIT_SPEED_MM_S
+    if abs(req - w) <= _slit_tol(w):
+        return (f"the blades are still moving to XWID_REQ {req:.3f} (x width now {rb:.3f} mm, ~{eta:.0f} s more): "
+                f"x.fee_slits({w:.2f}) waits for them and checks")
+    return (f"blades still moving (x width now {rb:.3f} mm, XWID_REQ {req:.3f}, ~{eta:.0f} s more): the PLC ignores "
+            f"requests until they stop. Run x.fee_slits({w:.2f}), which waits for them and re-sends a changed value")
+
+
+def _slit_eta(x, s, w):
+    """(s until the x blades stop, s from there to width w): from the readback and, while they move, the request
+    they go to (XWID_REQ_RBV, or this code's write while the IOC may not show it); stopped: where they are."""
+    rb, dn, ds, req = _slit_read(s)
+    age, v = _slit_recent(x, s)
+    if age is not None:
+        req = v
+    elif not (dn == 0 or ds == 0):
+        req = rb                        # stopped, also short of a request the PLC did not carry out
+    return abs(req - rb) / FEE_SLIT_SPEED_MM_S, abs(w - req) / FEE_SLIT_SPEED_MM_S
+
+
+def _slit_restore(x, s, width_mm, log=None, after=None):
+    """FEE slit x width back to width_mm, after the blades stop (the PLC finishes any move). after: the exception
+    (Ctrl-C, error) that stopped the close or the rock; says so first, with the expected wait. Never raises: on
+    failure prints (log=, else print) a line without CA reads, then where the blades are and a recovery that works
+    on this PLC. Returns True when back."""
     w = float(width_mm)
+    say = log or print
     try:
+        if after is not None:
+            why = 'Ctrl-C' if isinstance(after, KeyboardInterrupt) else type(after).__name__
+            print(f"FEE slits ({why}): putting the x width back to {w:.2f} mm first, once the blades stop (nothing "
+                  f"stops the PLC); do not Ctrl-C again")
+            t1, t2 = _slit_eta(x, s, w)
+            if t1 == t1 and t2 == t2:
+                print(f"FEE slits: ~{t1:.0f} s for the blades to stop, ~{t2:.0f} s to reopen")
         _slit_move(x, s, w, log=log)
         return True
     except BaseException as e:          # a second Ctrl-C included: the warning must still be printed
-        (log or print)(f"WARNING FEE slits NOT put back to {w:.2f} mm ({type(e).__name__}: {e}): x width reads "
-                       f"{_get(s, 'xwidth.readback'):.3f} mm. By hand: {_slit_hint(s, w)}")
+        err = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+        say(f"WARNING FEE slits NOT put back to {w:.2f} mm ({err}): x.fee_slits({w:.2f}) puts them back")
+        try:                            # CA reads: a further Ctrl-C loses only this detail
+            say(f"FEE slits: {_slit_state(x, s, w, e)}")
+        except BaseException:
+            pass
         return False
 
 
@@ -605,10 +687,11 @@ def _choice(x, q, choices, tries=10):
 
 
 def fee_slits(x, xwidth=None, force=False, timeout=None):
-    """FEE power slits SL1L0 (hutch-python sl1l0). No argument: print the x / y widths and the x centre (read only),
-    then whether this session may move the x width. xwidth=<mm> (0-12 mm, else force=True): move the horizontal
-    width the way the PLC needs it (idle blades, one changed request) and wait; no eLog line when that leaves the
-    slits narrowed. Returns the x width readback (mm)."""
+    """FEE power slits SL1L0 (hutch-python sl1l0). No argument: print the x / y widths, the x centre and the blade
+    DMOVs (read only), whether the blades stopped away from XWID_REQ (a lost or refused request), then whether this
+    session may move the x width. xwidth=<mm> (0-12 mm, else force=True): move the horizontal width the way the PLC
+    needs it (idle blades, one changed request) and wait; no eLog line when that leaves the slits narrowed. Returns
+    the x width readback (mm)."""
     if xwidth is None:
         try:
             s = x.dev.fee_slits
@@ -617,11 +700,17 @@ def fee_slits(x, xwidth=None, force=False, timeout=None):
         if s is None:
             print(f"FEE slits: {FEE_SLITS_NAME} is not in this session")
             return None
-        xw = _get(s, 'xwidth.readback')
-        print(f"FEE slits {FEE_SLITS_NAME}: x width {xw:.3f} mm (XWID_REQ {_get(s, 'xwidth.setpoint'):.3f}), y width "
+        xw, dn, ds, req = _slit_read(s)
+        print(f"FEE slits {FEE_SLITS_NAME}: x width {xw:.3f} mm (XWID_REQ {req:.3f}), y width "
               f"{_get(s, 'ywidth.readback'):.3f} mm, x centre {_get(s, 'xcenter.readback'):+.3f} mm (XCEN_REQ "
-              f"{_get(s, 'xcenter.setpoint'):+.3f})")
+              f"{_get(s, 'xcenter.setpoint'):+.3f}), DMOV N/S {dn:g}/{ds:g}"
+              + (' (moving, or a blade fault)' if dn == 0 or ds == 0 else ''))
         ok, why = _slits(x)
+        if dn == 1 and ds == 1 and _slit_recent(x, s)[0] is None and abs(req - xw) > _slit_tol(req):
+            print(f"  the blades stopped at {xw:.3f} mm, not at XWID_REQ {req:.3f}: that request was lost (written "
+                  f"while they moved) or refused; " + (f"x.fee_slits({req:.2f}) re-sends it" if ok is not None else
+                                                       "re-send it on the FEE slits screen with a value different "
+                                                       "from XWID_REQ_RBV"))
         print("  this session may move the x width: x.fee_slits(<mm>)" if ok is not None else
               f"  this session may NOT move the x width: {why}. By hand: the FEE slits screen")
         return xw
@@ -692,9 +781,8 @@ def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash
             _slit_move(x, s, slit_mm, log=hold)
             r = xrt_rock(x, half=half, step=step, dwell=dwell, axis=axis, settle=settle, backlash=backlash,
                          set_peak=set_peak, log=hold)
-        except BaseException:
-            print(f"FEE slits: putting the x width back to {back:.2f} mm first (the PLC finishes its move)")
-            if _slit_restore(x, s, back, log=hold):
+        except BaseException as e:
+            if _slit_restore(x, s, back, log=hold, after=e):
                 _post_held(x, held)
             raise
         ok = _slit_restore(x, s, back, log=hold)
@@ -947,10 +1035,10 @@ def _rock_slitted(x, slit_mm, held):
     """The rock of xrt_calibrate on the slitted pink beam. The code closes the FEE slits horizontally to slit_mm when
     sl1l0 may be moved from this session and its x width reads open (>= 1 mm), and always puts the original width
     back (also on Ctrl-C and errors, after the blades stop); otherwise, or with slit_mm=None, the operator does the
-    slits at prompts. eLog lines go to held: posted here once the code has put the slits back, else by the caller
-    after the operator's Enter. Returns (status, slits_left_closed, back_mm): status 'done' | 'skip' | 'stop';
-    slits_left_closed: closed by hand, or the code could not put them back (back_mm: the width it wanted, None on
-    the hand path)."""
+    slits at prompts (gap slit_mm, or 25 um for 0 / None). eLog lines go to held: posted here once the code has put
+    the slits back, else by the caller once they read open. Returns (status, slits_left_closed, back_mm): status
+    'done' | 'skip' | 'stop'; slits_left_closed: closed by hand, or the code could not put them back (back_mm: the
+    width it wanted, None on the hand path)."""
     hold = _hold(held)
     s, why = _slits(x) if slit_mm is not None else (None, 'slit_mm=None')
     if s is not None:
@@ -980,9 +1068,8 @@ def _rock_slitted(x, slit_mm, held):
                     st = a
                 else:
                     _rocks(x, log=hold)
-            except BaseException:
-                print(f"FEE slits: putting the x width back to {back:.2f} mm first (the PLC finishes its move)")
-                if _slit_restore(x, s, back, log=hold):
+            except BaseException as e:
+                if _slit_restore(x, s, back, log=hold, after=e):
                     _post_held(x, held)
                 raise
             ok = _slit_restore(x, s, back, log=hold)
@@ -991,10 +1078,16 @@ def _rock_slitted(x, slit_mm, held):
             return st, not ok, back
         why = 'the operator does the slits'
     print(f"FEE slits by hand ({why})")
-    a = _choice(x, "[op] SL1L0 (FEE slits) horizontal gap to 25 um (nominal gap reading '0'); centre the line on the "
-                   "XRT camera. Enter to rock the crystal, 'skip' to skip, 'stop' to end: ", ('', 'skip', 'stop'))
+    gap = ("25 um (nominal gap reading '0')" if not slit_mm else
+           f"{float(slit_mm):.2f} mm (XWID_REQ {float(slit_mm):.2f})")
+    a = _choice(x, f"[op] SL1L0 (FEE slits) horizontal gap to {gap}; centre the line on the XRT camera. Enter to rock "
+                   f"the crystal, 'skip' to skip, 'stop' to end: ", ('', 'skip', 'stop'))
     if not a:
-        _rocks(x, log=hold)
+        try:
+            _rocks(x, log=hold)
+        except BaseException:           # Ctrl-C in the last th move, a CSV error: the slits are still closed
+            print(f"[op] Open the FEE slits again ({_width_txt(_slit_width(x))})")
+            raise
     return a or 'done', True, None
 
 
@@ -1005,11 +1098,12 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, frames=100, set1_f
       2. FEE slits closed horizontally to slit_mm (0-1 mm; the code moves sl1l0 when it may, else [op]: SL1L0
          horizontal gap 25 um, nominal reading '0', PI 12-11), line on the camera -> x.xrt_rock() coarse and fine
          (crystal maximised on the slit-down beam) -> FEE slits back to their width before
-      3. [op] Enter with SL1L0 open (full SASE spectrum) -> SET1 to set1_foil so the SASE covers the Fe edge ->
-         x.xrt_calibrate_foil()
+      3. [op] Enter with SL1L0 open (full SASE spectrum; asked again while the x width reads < 1 mm, 'narrow' goes
+         on narrowed) -> SET1 to set1_foil so the SASE covers the Fe edge -> x.xrt_calibrate_foil()
          (edge px = 7111.2 eV -> energy at the camera centre, XRT reference and pixel map; the crystal angle offset
          stays). No re-centre: prints where the camera centre is and whether 7085-7160 eV fits on the camera.
-    SET1 back to e_eV at the end. Each operator step is a prompt ('stop' ends). slit_mm=None: the operator does the
+    SET1 back to e_eV at the end; the last line says when the slits still read narrowed. The slit / rock eLog lines
+    wait until the slits read open. Each operator step is a prompt ('stop' ends). slit_mm=None: the operator does the
     slits. Returns the calibration."""
     if rock and slit_mm is not None:
         _check_slit_mm(slit_mm)
@@ -1034,15 +1128,29 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, frames=100, set1_f
     pre = ''
     if left or not rock or not xw >= FEE_SLIT_OPEN_MIN_MM:
         pre = f"[op] Open the FEE slits again ({_width_txt(xw)}): SL1L0 open for the foil, full SASE spectrum. "
-    a = _choice(x, f"{pre}Enter to go to SET1 {set1_foil:.1f} and take the Fe foil out/in, 'stop' to end: ",
-                ('', 'stop'))
-    _post_held(x, held)
+    q, opts = f"{pre}Enter to go to SET1 {set1_foil:.1f} and take the Fe foil out/in, 'stop' to end: ", ('', 'stop')
+    for _ in range(10):
+        a = _choice(x, q, opts)
+        xw = _slit_width(x)
+        if a or not xw < FEE_SLIT_OPEN_MIN_MM:     # 'stop' / 'narrow', or Enter with the width open (or not readable)
+            break
+        q, opts = (f"[op] The FEE slit x width still reads {xw:.2f} mm: open SL1L0 for the foil (full SASE spectrum), "
+                   f"then Enter; 'narrow' takes the foil on the narrowed beam, 'stop' to end: ", ('', 'narrow', 'stop'))
+    else:
+        a = 'stop'
+        print(f"xrt_calibrate: stopped, the FEE slit x width still reads {xw:.2f} mm")
+    if a == 'stop' and not xw >= FEE_SLIT_OPEN_MIN_MM:
+        if held:
+            print(f"{len(held)} eLog lines above not posted while the FEE slits may be closed ({_width_txt(xw)})")
+        return None
+    _post_held(x, held)                         # open, or 'narrow' (the operator goes on with them narrowed)
     if a == 'stop':
         return None
     basic.goto(x, set1_foil)
     cal = xrt_calibrate_foil(x, frames=frames)
     vr.write(float(e_eV) - 1.0)
     vr.write(float(e_eV), settle_s=0.3)
+    txt = ''
     if cal and cal.get('applied'):
         lo, hi = cal['camera_eV']
         w0, w1 = x.profile.xrt_window_eV
@@ -1052,6 +1160,10 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, frames=100, set1_f
                    f"{w0:.0f}-{w1:.0f} eV fits. The XRT stays here for the shift." if lo <= w0 and hi >= w1 else
                    f"{w0:.0f}-{w1:.0f} eV does NOT fit: move the camera arm (the map follows tth), e.g. "
                    f"x.xrt_goto_guess({(w0 + w1) / 2.0 - cal['tth_offset_eV']:.0f}), then x.xrt_calibrate again"))
+    xw = _slit_width(x)
+    if xw < FEE_SLIT_OPEN_MIN_MM:
+        txt += (' ' if txt else '') + f"[op] FEE slits still narrowed ({_width_txt(xw)})"
+    if txt:
         print(txt)
         x.log(txt)
     return cal

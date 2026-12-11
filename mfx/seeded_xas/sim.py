@@ -964,20 +964,24 @@ class SimSlits:
     (lcls-plc-lfe-motion FB_SLITS + FB_StatePTPMove): nominal 10.0 x 10.0 mm (12-11); the x blades move only when
     XWID_REQ changes (the held value again does nothing) and a request written while they move is lost; ``speed``
     mm/s in width (0.36, archiver 12-11). The IOC publishes the blade DMOVs, ACTUAL_XWIDTH and XWID_REQ_RBV every
-    ``poll`` s (stale in between; the readback ``rbv_lag`` s after the DMOVs). Hooks: ``refuse(width) -> True``: the
-    PLC takes the request but does not move (PMPS aperture); ``fault = True``: the next move stops halfway (blade
-    fault). ``x_centre`` / ``x_centre_req``: ACTUAL_XCENTER / XCEN_REQ. ``xwidth_at(t)`` is the true width;
-    ``set_now(w)`` puts the blades and the request at w at once (test setup)."""
+    ``poll`` s (stale in between; the readback ``rbv_lag`` s after the DMOVs, plus ``rbv_offset`` mm: 12-11 9.9997 at
+    XWID_REQ 10.0); ``post_s``: after an XWID_REQ write it publishes nothing newer than the write for post_s (archiver
+    12-11: DMOV 0 posted 1.09 / 1.17 s after a write); ``take_s``: the PLC acts on a request that long after the
+    write. Hooks: ``refuse(width) -> True``: the PLC takes the request but does not move (PMPS aperture); ``fault =
+    True``: the next move stops halfway (blade fault); ``stuck = 'north'``: that blade's DMOV reads 0 (NC error).
+    ``x_centre`` / ``x_centre_req``: ACTUAL_XCENTER / XCEN_REQ.
+    ``xwidth_at(t)`` is the true width; ``set_now(w)`` puts the blades and the request at w at once (test setup)."""
 
     def __init__(self, world, prefix='SL1L0:POWER', width=10.0, height=10.0, speed=0.36, poll=1.0):
         self.world, self.prefix = world, prefix
-        self.speed, self.poll, self.rbv_lag = float(speed), float(poll), 0.0
-        self.refuse, self.fault = None, False
+        self.speed, self.poll, self.rbv_lag, self.rbv_offset = float(speed), float(poll), 0.0, 0.0
+        self.post_s, self.take_s = 0.0, 0.0
+        self.refuse, self.fault, self.stuck = None, False, None
         self.x_centre, self.x_centre_req = 0.0006, 0.0          # 12-11: ACTUAL_XCENTER 0.0006, XCEN_REQ 0.0
         self.lost, self.refused = [], []
         self.set_now(width)
         sig = lambda fn, suffix, putter=None: _SimSig(fn, putter, f"{prefix}:{suffix}")     # noqa: E731
-        self.xwidth = _SimSlitAxis(sig(lambda: round(self.xwidth_at(self._polled(self.rbv_lag)), 4),
+        self.xwidth = _SimSlitAxis(sig(lambda: round(self.xwidth_at(self._polled(self.rbv_lag)) + self.rbv_offset, 4),
                                        'ACTUAL_XWIDTH_RBV'),
                                    sig(lambda: self._req_at(self._polled()), 'XWID_REQ', self._request))
         self.ywidth = _SimSlitAxis(sig(lambda: float(height), 'ACTUAL_YWIDTH_RBV'),
@@ -991,7 +995,8 @@ class SimSlits:
         """Blades and request at xwidth now: no move, no write logged (test setup)."""
         t = self.world.now() - 2 * self.poll
         self._segs = [(t, float(xwidth), float(xwidth))]     # x blade moves (t0, from, to)
-        self._reqs = [(t, float(xwidth))]                    # XWID_REQ writes (t, value)
+        self._reqs = [(t, float(xwidth))]                    # XWID_REQ as the PLC holds it (t taken, value)
+        self._t_writes = []                                  # XWID_REQ write times within post_s
 
     def _seg(self, t):
         return next((g for g in reversed(self._segs) if g[0] <= t), self._segs[0])
@@ -1010,21 +1015,28 @@ class SimSlits:
         return t0 <= t < t0 + abs(b - a) / self.speed
 
     def _polled(self, lag=0.0):
-        """Time of the last IOC poll (every poll s; lag s after the DMOV poll)."""
-        return math.floor((self.world.now() - lag) / self.poll) * self.poll + lag
+        """Time of the snapshot the IOC shows: the last poll (every poll s; lag s after the DMOV poll), and nothing
+        newer than an XWID_REQ write until post_s after it."""
+        now = self.world.now()
+        t = math.floor((now - lag) / self.poll) * self.poll + lag
+        hold = [tw for tw in self._t_writes if tw <= now < tw + self.post_s]
+        return min(t, hold[0] - 1e-6) if hold else t
 
     def _req_at(self, t):
         return next((v for t0, v in reversed(self._reqs) if t0 <= t), self._reqs[0][1])
 
     def _dmov(self, blade):
-        return 0 if blade in ('north', 'south') and self.moving_at(self._polled()) else 1
+        return 0 if blade == self.stuck or (blade in ('north', 'south') and self.moving_at(self._polled())) else 1
 
     def _request(self, value):
-        """XWID_REQ write: FB_SLITS starts the x blades only on a changed request, FB_StatePTPMove only when idle."""
+        """XWID_REQ write, taken by the PLC take_s later: FB_SLITS starts the x blades only on a changed request,
+        FB_StatePTPMove only when idle."""
         w = self.world
         t, v = w.now(), float(value)
         w.log_write(self.prefix + ':XWID_REQ', v, 'put')
+        self._t_writes = [tw for tw in self._t_writes if t < tw + self.post_s] + [t]
         held = self._reqs[-1][1]
+        t += self.take_s
         self._reqs.append((t, v))
         if v == held:
             return
