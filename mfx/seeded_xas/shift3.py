@@ -626,3 +626,75 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.
         x.log(f"XRT calibrated at {float(e_eV):.1f} eV: camera centre {cal['e_center']:.2f} eV, crystal angle offset "
               f"{cal['offset_deg']:+.3f} deg, Fe edge px {cal['edge_px']:.1f}. The XRT stays here for the shift.")
     return cal
+
+
+# ---------------------------------------------------------------------------
+# Live seeding quality from the XRT pink spectrum (DCCM OUT): photons in the DCCM band
+
+SEEDQ_12_06 = dict(sase=dict(frac=0.068, gd=0.965), seeded=dict(frac=0.11, gd=0.54))   # specfrac.py, runs 51 / 54-55
+
+
+def seed_quality(x, frames=30, band_eV=1.0, label=None, ref='sase'):
+    """XRT pink spectrum (DCCM OUT), `frames` Zyla frames: fraction of the spectrum inside a band_eV band at the
+    mean peak (fixed band, what a fixed DCCM passes), the same with the band on each frame's own peak, spike
+    FWHM, and the in-band energy per pulse = fraction x GD. Compared with this shift's reference measured with
+    label='sase' (else the 12/6 numbers): G_pulse = in-band per pulse / SASE in-band per pulse; G_mJ the same
+    per mJ. label= stores this measurement under that name ('sase', 'seeded', ...). ~frames/10 s. eLog line."""
+    import numpy as np
+    p, d = x.profile, x.dev
+    if d.dccm_state() == 'IN':
+        print("seed_quality: the DCCM is IN; this is the pink-spectrum check (DCCM OUT). With the DCCM in use "
+              "x.overlap() (peak/ends) or x.ab_compare().")
+        return None
+    disp = float(p.xrt_map_disp)
+    hw = max(1, int(round(0.5 * band_eV / disp)))
+    z = d.zyla
+    profs, gds = [], []
+    for _ in range(int(frames)):
+        profs.append(np.asarray(z.profile(1), float))
+        try:
+            gds.append(_f(d.get(p.gas_detector_pv)))
+        except Exception:
+            gds.append(float('nan'))
+    P = np.clip(np.array(profs), 0, None)
+    gd = float(np.nanmean(gds))
+    M = P.mean(0)
+    k = np.ones(5) / 5
+    ip = int(np.argmax(np.convolve(M, k, 'same')))
+    tot = P.sum(1)
+    fixed = P[:, max(0, ip - hw):ip + hw + 1].sum(1) / np.where(tot > 0, tot, np.nan)
+    own = []
+    for q in P:
+        j = int(np.argmax(np.convolve(q, k, 'same')))
+        own.append(q[max(0, j - hw):j + hw + 1].sum() / q.sum() if q.sum() > 0 else np.nan)
+    fr_fixed, fr_own = float(np.nanmean(fixed)), float(np.nanmean(own))
+    half = M >= 0.5 * M[ip]
+    lo = hi = ip
+    while lo > 0 and half[lo - 1]:
+        lo -= 1
+    while hi < len(M) - 1 and half[hi + 1]:
+        hi += 1
+    fwhm_eV = (hi - lo + 1) * disp
+    mx = _f(d.get(p.xrt_max_pv)) if p.xrt_max_pv else float('nan')
+    store = getattr(x, '_seedq', None)
+    if store is None:
+        store = x._seedq = {}
+    r = store.get(ref) or SEEDQ_12_06.get(ref) or SEEDQ_12_06['sase']
+    src = 'this shift' if ref in store else '12/6 run 51'
+    inb = fr_fixed * gd
+    g_pulse = inb / (r['frac'] * r['gd']) if r['frac'] and r['gd'] else float('nan')
+    g_mj = fr_fixed / r['frac'] if r['frac'] else float('nan')
+    e_pk = (p.xrt_map_e0 + disp * (ip - p.xrt_map_px0)) if p.xrt_map_px0 is not None else float('nan')
+    txt = (f"seed quality (XRT pink, {frames} frames, GD {gd:.3f} mJ): in a {band_eV:g} eV band at the peak px {ip}"
+           + (f" ({e_pk:.1f} eV)" if e_pk == e_pk else '') + f": {100 * fr_fixed:.1f} % of the pulse (fixed band; "
+           f"{100 * fr_own:.1f} % on each frame's own peak); spike FWHM {fwhm_eV:.1f} eV; in band {inb * 1000:.0f} uJ "
+           f"per pulse. vs {ref} ({src}: {100 * r['frac']:.1f} % x {r['gd']:.2f} mJ): G_pulse {g_pulse:.2f}, "
+           f"G_mJ {g_mj:.2f}  (12/6 seeded: 11 %, G_pulse 0.9; need >= 4: 30-50 % in band)"
+           + (f"  ZYLA SATURATED ({mx:.0f}): lower the exposure" if mx == mx and mx >= 0.98 * p.xrt_full_scale_adu else ''))
+    if label:
+        store[label] = dict(frac=fr_fixed, gd=gd)
+        txt += f"  [stored as '{label}']"
+    print(txt)
+    x.log(txt)
+    return dict(frac=fr_fixed, frac_own=fr_own, gd=gd, in_band_mJ=inb, G_pulse=g_pulse, G_mJ=g_mj, peak_px=ip,
+                fwhm_eV=fwhm_eV)
