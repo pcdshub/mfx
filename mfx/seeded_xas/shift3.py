@@ -396,13 +396,84 @@ def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
 
 # ---------------------------------------------------------------------------
 # XRT spectrometer initial calibration (PI procedure 12-10)
-#   1. [op] pink SASE, FEE slits closed horizontally, signal centred on the XRT camera
+#   1. pink SASE; FEE slits closed horizontally (the code moves sl1l0 when it can, else [op]), line on the XRT camera
 #   2. x.xrt_rock(): maximise the XRT signal over the crystal angle (slitted beam)
-#   3. [op] slits open again
+#   3. FEE slits back to their width before step 1 (code, or [op])
 #   4. x.xrt_calibrate_foil(): Fe foil out/in on the XRT -> edge pixel = 7111.2 eV -> energy at the camera centre
 #      -> crystal angle offset against the XRT GUI formula (mfx/xrt_spec.py), XRT reference and pixel map
 
 E_FE = 7111.2
+
+FEE_SLITS_NAME = 'sl1l0'      # FEE power slits SL1L0:POWER (pcdsdevices PowerSlits), loaded in every mfx3 session
+XRT_ROCK_SLIT_MM = 0.15       # horizontal FEE slit width for the XRT rock (PI: 0.1-0.2 mm)
+FEE_SLIT_TOL_MM = 0.02        # readback must be this close to the request
+FEE_SLIT_TIMEOUT_S = 60.0
+
+
+def _slits(x):
+    """(FEE slits object, '') when this session may move the horizontal width, else (None, why)."""
+    try:
+        s = x.dev.fee_slits
+    except Exception as e:
+        return None, f"{FEE_SLITS_NAME} not available ({type(e).__name__}: {e})"
+    if s is None:
+        return None, f"{FEE_SLITS_NAME} is not in this session"
+    try:
+        w = float(s.xwidth.position)
+    except Exception as e:
+        return None, f"{FEE_SLITS_NAME} x width not readable ({type(e).__name__}: {e})"
+    if w != w:
+        return None, f"{FEE_SLITS_NAME} x width reads NaN"
+    try:
+        if not s.xwidth.setpoint.write_access:
+            return None, f"{FEE_SLITS_NAME}: no CA write access to the x width from this host"
+    except Exception as e:
+        return None, f"{FEE_SLITS_NAME} write access unknown ({type(e).__name__}: {e})"
+    return s, ''
+
+
+def _slit_move(x, s, width_mm, timeout=FEE_SLIT_TIMEOUT_S):
+    """FEE slit x width to width_mm and wait (vertical untouched); RuntimeError if the readback is not there."""
+    w, w0 = float(width_mm), float(s.xwidth.position)
+    if abs(w0 - w) > FEE_SLIT_TOL_MM:
+        s.xwidth.move(w, wait=True, timeout=timeout)
+    rb = float(s.xwidth.position)
+    if not abs(rb - w) <= FEE_SLIT_TOL_MM:
+        raise RuntimeError(f"FEE slit x width reads {rb:.3f} mm after the move, not {w:.3f} mm")
+    x.log(f"FEE slits {FEE_SLITS_NAME}: x width {w0:.3f} -> {rb:.3f} mm")
+    return rb
+
+
+def _slit_restore(x, s, width_mm):
+    """FEE slit x width back to width_mm. Never raises: on failure prints and logs the command to type by hand."""
+    try:
+        _slit_move(x, s, width_mm)
+        return True
+    except BaseException as e:          # a second Ctrl-C included: the warning must still be printed
+        now = _f(getattr(s.xwidth, 'position', float('nan')))
+        msg = (f"WARNING FEE slits NOT put back ({type(e).__name__}: {e}): x width reads {now:.3f} mm. By hand: "
+               f"{FEE_SLITS_NAME}.xwidth.umv({float(width_mm):.2f})")
+        print(msg)
+        try:
+            x.log(msg)
+        except Exception:
+            pass
+        return False
+
+
+def fee_slits(x, xwidth=None, timeout=FEE_SLIT_TIMEOUT_S):
+    """FEE power slits SL1L0 (hutch-python sl1l0). No argument: print the widths and whether this session may move
+    the horizontal width. xwidth=<mm>: move the horizontal width and wait. Returns the x width readback (mm)."""
+    s, why = _slits(x)
+    if s is None:
+        print(f"FEE slits: {why}. By hand: {FEE_SLITS_NAME}.xwidth.umv(<mm>) or the FEE slits screen")
+        return None
+    if xwidth is None:
+        yw = _f(getattr(getattr(s, 'ywidth', None), 'position', float('nan')))
+        print(f"FEE slits {FEE_SLITS_NAME}: x width {float(s.xwidth.position):.3f} mm, y width {yw:.3f} mm; this "
+              f"session may move the x width")
+        return float(s.xwidth.position)
+    return _slit_move(x, s, xwidth, timeout=timeout)
 
 
 def xrt_gui_th(e_eV, offset_deg=0.0):
@@ -418,12 +489,28 @@ def xrt_gui_energy(th_deg, offset_deg=0.0):
     return 1000.0 * (21.2 - math.sqrt(disc)) / (2 * 1.02)
 
 
-def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash=0.02, set_peak=True):
+def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash=0.02, set_peak=True, slit_mm=None):
     """Crystal rocking scan of the XRT spectrometer for the slitted-down pink beam: the axis (crystal 'th') is
     stepped from below over centre +-half (deg, explicit operator call: allowed with the XRT locked), a dwell s
     CA mean of the Zyla total / gas detector at each point, peak (quadratic around the maximum), axis left at the
-    peak from below (set_peak) or put back. No DAQ run. CSV in points/, eLog line."""
+    peak from below (set_peak) or put back. The fit uses the axis READBACK at each point (12-11: th stopped
+    0.004-0.008 deg short of its target). A maximum at the scan edge leaves the axis at that point, so a rerun is
+    centred there. slit_mm: the code closes the FEE slits horizontally to slit_mm for this scan and puts the
+    original width back afterwards (default None: slits as they are). No DAQ run. CSV in points/, eLog line."""
     import numpy as np
+    if slit_mm:
+        s, why = _slits(x)
+        if s is None:
+            print(f"xrt_rock: not run, the FEE slits cannot be moved from this session ({why}). Close them by hand "
+                  f"and run x.xrt_rock() without slit_mm")
+            return None
+        w0 = float(s.xwidth.position)
+        try:
+            _slit_move(x, s, slit_mm)
+            return xrt_rock(x, half=half, step=step, dwell=dwell, axis=axis, settle=settle, backlash=backlash,
+                            set_peak=set_peak)
+        finally:
+            _slit_restore(x, s, w0)
     p = x.profile
     h = x.dev.xrt.hxrsss
     m = getattr(h, axis)
@@ -432,38 +519,52 @@ def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash
     print(f"XRT rock {axis}: {pos[0]:.4f} -> {pos[-1]:.4f} deg in {step:g} ({len(pos)} points, {dwell:g} s), "
           f"signal {p.xrt_total_pv} / GD. Check: FEE slits closed horizontally, line on the camera, not saturated")
     rows = []
+    stopped = ''
     try:
         m.move(pos[0] - backlash, wait=True, timeout=60)
         for q in pos:
             m.move(float(q), wait=True, timeout=60)
-            time.sleep(settle)
+            x.dev.clock.sleep(settle)
+            rb = _f(m.position)
             rd = x.dev.read_mean(p.xrt_total_pv, p.gas_detector_pv, dwell) or {}
             v = _f(rd.get('ratio')) if rd.get('ok', True) else float('nan')
-            rows.append((float(q), v, _f(rd.get('signal')), _f(rd.get('norm'))))
+            rows.append((rb, v, _f(rd.get('signal')), _f(rd.get('norm')), float(q)))
     except KeyboardInterrupt:
+        stopped = 'Ctrl-C'
         print("xrt_rock: stopped (Ctrl-C)")
+    except Exception as e:
+        stopped = f"{type(e).__name__}: {e}"
+        print(f"xrt_rock: stopped: {stopped}")
     vals = [r[1] for r in rows]
     top = np.nanmax(vals) if rows and np.isfinite(vals).any() else float('nan')
-    for q, v, s, g in rows:
+    for rb, v, s_, g, q in rows:
         bar = '#' * int(40 * v / top) if (v == v and top > 0 and v > 0) else ''
-        print(f"  {axis} {q:9.4f}  {v:11.4g}  {bar}")
+        print(f"  {axis} {rb:9.4f} (asked {q:9.4f})  {v:11.4g}  {bar}")
+    miss = [abs(r[0] - r[4]) for r in rows if r[0] == r[0]]
+    if miss and float(np.median(miss)) > 0.5 * step:
+        print(f"NOTE {axis} stops {float(np.median(miss)):.4f} deg (median) from the asked positions, more than half "
+              f"the {step:g} deg step: the fit uses the readbacks")
     peak, fw, edge, how = basic._peak_fit([r[0] for r in rows], vals) if len(rows) >= 3 else (None, None, False, '')
     if edge:
-        print("NOTE maximum at the scan edge: rerun (centre moves to it) or widen half=")
-    tgt = peak if (peak is not None and set_peak and not edge) else c0
-    m.move(tgt - backlash, wait=True, timeout=60)
-    m.move(tgt, wait=True, timeout=60)
+        print("NOTE maximum at the scan edge: the axis is left at that point; rerun to centre there (or widen half=)")
+    tgt = peak if (peak is not None and set_peak) else c0
+    try:
+        m.move(tgt - backlash, wait=True, timeout=60)
+        m.move(tgt, wait=True, timeout=60)
+    except Exception as e:
+        print(f"WARNING xrt_rock: {axis} not set to {tgt:.4f} ({type(e).__name__}: {e}); it reads {_f(m.position):.4f}")
     out = x.shift_dir / 'points' / f"xrt_rock_{_stamp()}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as fh:
         w = csv.writer(fh)
-        w.writerow([axis, 'total_over_gd', 'total', 'gd_mJ'])
+        w.writerow([axis + '_rbv', 'total_over_gd', 'total', 'gd_mJ', axis + '_asked'])
         w.writerows(rows)
     msg = (f"XRT rock {axis}: peak {peak if peak is None else round(peak, 4)} deg ({how}; FWHM "
            f"{fw if fw is None else round(fw, 4)} deg){' at the scan EDGE' if edge else ''}; {axis} now "
-           f"{float(m.position):.4f} (start {c0:.4f}); points {out}")
+           f"{_f(m.position):.4f} (asked {tgt:.4f}, start {c0:.4f}){'; STOPPED ' + stopped if stopped else ''}; "
+           f"points {out}")
     x.log(msg)
-    return dict(peak=peak, fwhm=fw, edge=edge, rows=rows, csv=str(out))
+    return dict(peak=peak, fwhm=fw, edge=edge, rows=rows, csv=str(out), stopped=stopped)
 
 
 def _edge_px(prof_out, prof_in, frac=0.2, smooth=9):
@@ -516,7 +617,7 @@ def xrt_calibrate_foil(x, frames=100, disp=None, px_center=None, apply=True, min
     try:
         for state, pos in (('out', p.xrt_foil_out_position), ('in', p.xrt_fe_foil_position)):
             basic._xrt_filter(x, pos)
-            time.sleep(1.0)
+            x.dev.clock.sleep(1.0)
             prof[state] = np.asarray(z.profile(int(frames)), float)
             mx = _f(x.dev.get(p.xrt_max_pv)) if p.xrt_max_pv else float('nan')
             print(f"  foil {state.upper()}: {frames} frames, line sum {np.nansum(prof[state]):.3g}, Zyla max {mx:.0f}"
@@ -546,7 +647,8 @@ def xrt_calibrate_foil(x, frames=100, disp=None, px_center=None, apply=True, min
     np.savez(out, out=prof['out'], inn=prof['in'], mu=mu, edge_px=px, disp=disp, th=th, tth=tth, camy=camy)
     txt = (f"XRT Fe-foil calibration (pink): edge px {px:.1f} = {E_FE} eV (jump {jump:.2f}); camera centre px "
            f"{pc:.0f} = {e_c:.2f} eV (disp {disp:.5f} eV/px); crystal th {th:.4f} deg; GUI th for {e_c:.2f} eV "
-           f"{xrt_gui_th(e_c):.4f} -> crystal angle offset {off:+.3f} deg (12/4 -1.88, 12/6 -1.84); the GUI with no "
+           f"{xrt_gui_th(e_c):.4f} -> crystal angle offset {off:+.3f} deg (12/4 -1.88, 12/6 -1.84, 12/11 by hand "
+           f"-1.96); the GUI with no "
            f"offset would call this angle {e_gui:.1f} eV (the offset is worth {e_gui - e_c:+.1f} eV); profiles {out}")
     if probs:
         txt += '; NOT applied: ' + '; '.join(probs)
@@ -584,17 +686,106 @@ def xrt_goto_guess(x, e_eV=7120.0, offset_deg=None, backlash=0.05, move=True):
     return dict(th=float(h.th.position), tth=float(h.tth.position), camy=float(h.camy.position), offset=off)
 
 
-def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.0, frames=100, set1_foil=7115.0):
+def xrt_line(x, frames=20, offset_deg=None, log=True):
+    """Read-only: where the beam is on the XRT now (e.g. the energy ACR delivered at the start of a shift: 7090 eV on
+    12-11). Zyla line centroid, FWHM and total, and its energy: from this shift's pixel map when the arm has not
+    moved since it was measured, else a best guess = GUI energy of the crystal angle with the crystal angle offset
+    (profile, or offset_deg) at the camera centre, plus the dispersion. The best guess is only as good as the
+    offset (0.1 deg is about 15 eV at 7.1 keV; 12-11 -1.96, 12-06 -1.84 deg): use it to find the beam and to check
+    that SET1 moves it, not as an energy calibration (that is the Fe foil, x.xrt_calibrate)."""
+    p = x.profile
+    z = x.dev.zyla.read(int(frames)) or {}
+    px, fw, tot = _f(z.get('px')), _f(z.get('fwhm_px')), _f(z.get('total'))
+    h = x.dev.xrt.hxrsss
+    th, tth = float(h.th.position), float(h.tth.position)
+    disp = float(p.xrt_map_disp)
+    if p.xrt_map_px0 is not None and max(abs(th - p.xrt_map_th), abs(tth - p.xrt_map_tth)) < 0.002:
+        e = p.xrt_map_e0 + p.xrt_map_disp * (px - p.xrt_map_px0)
+        src = "this shift's pixel map"
+    else:
+        off = float(p.xrt_crystal_offset_deg if offset_deg is None else offset_deg)
+        e_c = xrt_gui_energy(th, off)
+        e = e_c + disp * (px - p.xrt_npx / 2.0)
+        src = f"best guess: camera centre {e_c:.1f} eV from th {th:.4f} with offset {off:+.2f} deg"
+        tth_gui = xrt_gui_positions(e_c, off)['tth']
+        if abs(tth - tth_gui) > 0.02:
+            src += f"; tth {tth:.3f} is not the GUI {tth_gui:.3f} for this angle, so the guess is rough"
+    try:
+        set1 = _f(VernierRequest(x.dev, x.dev.clock).get())
+    except Exception:
+        set1 = float('nan')
+    try:
+        set2 = _f(KRequest(x.dev).get())
+    except Exception:
+        set2 = float('nan')
+    ok = bool(z.get('ok', True)) and tot == tot
+    txt = (f"XRT line: px {px:.0f} (FWHM {fw:.0f} px = {fw * disp:.1f} eV), total {tot:.3g} -> {e:.1f} eV ({src}); "
+           f"SET1 {set1:.1f} eV, SET2 {set2:.1f} eV" + ('' if ok else f"; NO LINE: {z.get('reason') or 'no signal'}"))
+    print(txt)
+    if log:
+        x.log(txt)
+    return dict(px=px, fwhm_px=fw, total=tot, energy_eV=e, source=src, set1_eV=set1, set2_eV=set2, ok=ok)
+
+
+def _rocks(x):
+    """Coarse rock (once more if the maximum was at the scan edge: the rerun is centred there), then the fine rock."""
+    r = xrt_rock(x)
+    if r and r.get('edge') and not r.get('stopped'):
+        r = xrt_rock(x)
+    if r and not r.get('stopped'):
+        r = xrt_rock(x, half=0.03, step=0.002)
+    return r
+
+
+def _rock_slitted(x, slit_mm):
+    """The rock of xrt_calibrate on the slitted pink beam. The code closes the FEE slits horizontally to slit_mm when
+    sl1l0 is writable from this session and always puts the original x width back (also on Ctrl-C and errors);
+    otherwise, or with slit_mm=None, the operator does the slits at prompts. Returns (status, slits_left_closed):
+    status 'done' | 'skip' | 'stop'; slits_left_closed: the operator closed them and still has to open them."""
+    s, why = _slits(x) if slit_mm else (None, 'slit_mm=None')
+    if s is not None:
+        w0 = float(s.xwidth.position)
+        ans = _ask(x, f"FEE slits {FEE_SLITS_NAME}: the code closes the x width {w0:.2f} -> {float(slit_mm):.2f} mm "
+                      f"for the XRT rock and puts {w0:.2f} mm back afterwards. Enter to go, 'hand' to do the slits "
+                      f"by hand, 'skip' to skip the rock, 'stop' to end: ")
+        if ans in ('stop', 'skip'):
+            return ans, False
+        if ans != 'hand':
+            try:
+                _slit_move(x, s, slit_mm)
+                ans = _ask(x, "[op] Slitted line on the XRT camera? Centre it if needed. Enter to rock the crystal, "
+                              "'skip' to skip, 'stop' to end: ")
+                if ans in ('stop', 'skip'):
+                    return ans, False
+                _rocks(x)
+            finally:
+                _slit_restore(x, s, w0)
+            return 'done', False
+        why = 'the operator does the slits'
+    print(f"FEE slits by hand ({why})")
+    ans = _ask(x, "[op] SL1L0 (FEE slits) horizontal gap to 25 um (nominal gap reading '0'); centre the line on the "
+                  "XRT camera. Enter to rock the crystal, 'skip' to skip, 'stop' to end: ")
+    if ans in ('stop', 'skip'):
+        return ans, False
+    _rocks(x)
+    return 'done', True
+
+
+def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.0, frames=100, set1_foil=7115.0,
+                  slit_mm=XRT_ROCK_SLIT_MM):
     """Whole XRT initial calibration at e_eV (pink SASE, DCCM OUT), from a best guess of where e_eV is:
       1. XRT to the GUI position for e_eV with the last offset (x.xrt_goto_guess)
-      2. [op] SL1L0 horizontal gap 25 um (nominal '0'), line centred on the camera -> x.xrt_rock() (crystal
-         maximised on the slit-down beam)
-      3. [op] SL1L0 open; SET1 to set1_foil so the SASE covers the Fe edge -> x.xrt_calibrate_foil()
+      2. FEE slits closed horizontally to slit_mm (the code moves sl1l0 when it may, else [op]: SL1L0 horizontal gap
+         25 um, nominal reading '0', PI 12-11), line on the camera -> x.xrt_rock() coarse and fine (crystal maximised
+         on the slit-down beam) -> FEE slits back to their width before
+      3. [op] SL1L0 open (full SASE spectrum); SET1 to set1_foil so the SASE covers the Fe edge ->
+         x.xrt_calibrate_foil()
          (edge px = 7111.2 eV -> energy at the camera centre -> crystal angle offset)
       4. if the camera centre is more than recentre_tol_eV from e_eV: XRT to the GUI position for e_eV with the
          MEASURED offset, and the foil again at that position (map and reference re-anchored), so the camera
          centre is e_eV in real energy. SET1 back to e_eV at the end.
-    Each operator step is a prompt ('stop' ends). Returns the last calibration."""
+    Each operator step is a prompt ('stop' ends). slit_mm=None: the operator does the slits. Returns the last
+    calibration."""
     from .requests import VernierRequest
     if x.dev.dccm_state() == 'IN':
         print("xrt_calibrate: the DCCM is IN; this is the pink-beam calibration. Remove the DCCM first.")
@@ -602,17 +793,13 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.
     vr = VernierRequest(x.dev, x.dev.clock)
     basic.goto(x, e_eV)
     xrt_goto_guess(x, e_eV, offset_deg)
+    hand_open = False
     if rock:
-        if _ask(x, "[op] SL1L0 (FEE slits) horizontal gap to 25 um (nominal gap reading '0'); centre the line on the "
-                   "XRT camera. Enter to rock the crystal, 'skip' to skip, 'stop' to end: ") == 'stop':
+        st, hand_open = _rock_slitted(x, slit_mm)
+        if st == 'stop':
             return None
-        else:
-            r = xrt_rock(x)
-            if r and r.get('edge'):
-                r = xrt_rock(x)
-            xrt_rock(x, half=0.03, step=0.002)
-    if _ask(x, f"[op] Open SL1L0 again for the foil (full SASE spectrum). Enter to go to SET1 {set1_foil:.1f} and "
-               f"take the Fe foil out/in, 'stop' to end: ") == 'stop':
+    pre = "[op] Open SL1L0 again for the foil (full SASE spectrum). " if hand_open else ""
+    if _ask(x, f"{pre}Enter to go to SET1 {set1_foil:.1f} and take the Fe foil out/in, 'stop' to end: ") == 'stop':
         return None
     basic.goto(x, set1_foil)
     cal = xrt_calibrate_foil(x, frames=frames)

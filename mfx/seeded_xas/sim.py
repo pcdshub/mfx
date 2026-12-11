@@ -118,6 +118,7 @@ class SimWorld:
             o_base=3.0, o_amp=1.0, drift_eV_per_h=0.0, jump_eV=0.0, jump_above_eV=7120.0,
             gd_mJ=2.0, gd_rel=0.10, ca_rate_hz=10.0, gd_rate_hz=10.0,
             xrt_c1=0.03, xrt_px_park=1024.0, zyla_fwhm_px=15.0,
+            xrt_true_offset_deg=-1.96, xrt_rock_rms_deg=0.03, xrt_th_short_deg=0.0,
             foil_edge_real=7111.2, foil_jump=1.5, foil_mu_pre=0.3, foil_gamma=1.0,
             insert_s=25.0, leave_after_s=60.0, daq_lost_after_s=60.0,
             waist_offset_mm=6.0, lens_t=0.196, dg2_lens_shift_mm=0.3, ip_lens_shift_px=12.0,
@@ -147,6 +148,7 @@ class SimWorld:
         self.att = SimAtt(self, att)
         self.pp = SimPulsePicker(self)
         self.tfs = SimTFS(self)
+        self.fee_slits = SimSlits(self)
         self.xrt = SimXRT(self)
         self.zyla = SimZylaLine(self)
         self.daq = SimDAQ(self)
@@ -884,9 +886,74 @@ class SimTFS:
 # XRT
 
 
+def _xrt_gui_th(e_eV, offset_deg=0.0):
+    """XRT GUI crystal angle for e_eV (mfx/xrt_spec.py: 140.08 - 21.2 E + 1.02 E^2, E in keV) plus the offset."""
+    E = float(e_eV) / 1000.0
+    return 140.08 - 21.2 * E + 1.02 * E * E + float(offset_deg)
+
+
+class SimAxis:
+    """Positioner look-alike (motor, slit gap): position, move / mv / umv(value, wait, timeout), setpoint.write_access,
+    readback.get(). ``short``: the axis stops that far short of its target (XRT th on 12-11: 0.004-0.008 deg);
+    ``fail``: an exception the next move raises (a motor fault)."""
+
+    def __init__(self, world, name, position=0.0, speed=1.0, short=0.0):
+        from types import SimpleNamespace
+        self.world, self.name = world, name
+        self._pos = float(position)
+        self.speed, self.short = float(speed), float(short)
+        self.fail = None
+        self.setpoint = SimpleNamespace(write_access=True)
+        self.readback = SimpleNamespace(get=lambda: self._pos)
+
+    @property
+    def position(self):
+        return self._pos
+
+    def move(self, value, wait=True, timeout=None):
+        w = self.world
+        v = float(value)
+        w.log_write(self.name, v, 'motor')
+        if self.fail is not None:
+            err, self.fail = self.fail, None
+            raise err
+        d = v - self._pos
+        w.clock.sleep(abs(d) / self.speed + 0.2)
+        self._pos = v - math.copysign(min(abs(d), self.short), d) if self.short else v
+        return self._pos
+
+    mv = umv = move
+
+
+class SimSlits:
+    """FEE power slits SL1L0 look-alike (pcdsdevices PowerSlits, prefix SL1L0:POWER): xwidth / ywidth gaps in mm,
+    nominal 2.5 x 2.5 mm (MFX atef checkout)."""
+
+    def __init__(self, world, prefix='SL1L0:POWER', width=2.5):
+        self.prefix = prefix
+        self.xwidth = SimAxis(world, prefix + ':XWID_REQ', width, speed=0.5)
+        self.ywidth = SimAxis(world, prefix + ':YWID_REQ', width, speed=0.5)
+
+
+class SimHXRSS:
+    """XRT spectrometer axes (mfx/xrt_spec.py HXRSpectrometer on STEP:XRT1): crystal th, camera arm tth and camy,
+    starting at the GUI position for the park energy with the true crystal angle offset."""
+
+    def __init__(self, world):
+        p, prof = world.params, world.profile
+        e = float(prof.xrt_park_eV)
+        th0 = _xrt_gui_th(e)
+        m = prof.xrt_motors
+        self.th = SimAxis(world, m.get('th', 'SIM:XRT:TH') + ':MOTR', th0 + p['xrt_true_offset_deg'], speed=0.05,
+                          short=p['xrt_th_short_deg'])
+        self.tth = SimAxis(world, m.get('tth', 'SIM:XRT:TTH') + ':MOTR', -1.91 + 2 * th0, speed=0.1)
+        self.camy = SimAxis(world, m.get('camy', 'SIM:XRT:CAMY') + ':MOTR', -4.72 - 0.111 * e / 1000.0, speed=0.5)
+
+
 class SimXRT:
     def __init__(self, world):
         self.world = world
+        self.hxrsss = SimHXRSS(world)
         self.motors = {pv: 0.0 for pv in world.profile.xrt_motors.values()}
         self._filter = 'OUT'
         self._filter_target = 0.0 if not world.profile.xrt_filter_pv else 'OUT'
@@ -969,10 +1036,45 @@ class SimZylaLine:
     def total_now(self, t=None):
         w = self.world
         t = w.now() if t is None else t
-        tot = 1e6 * w.transmission(t) * w.gd(t)
+        tot = 1e6 * w.transmission(t) * w.gd(t) * self.rock_factor(t)
         if w.xrt.foil_in():
             tot *= w.foil_T_real(w.e_real())
         return tot
+
+    def _pink(self, t=None):
+        w = self.world
+        return w.dccm.state(w.now() if t is None else t, raw=True) == 'OUT'
+
+    def e_centre(self):
+        """Real energy at the camera centre (pink): inverse XRT GUI formula at the crystal angle, true offset."""
+        w = self.world
+        c = 140.08 + w.params['xrt_true_offset_deg'] - w.xrt.hxrsss.th.position
+        return 1000.0 * (21.2 - math.sqrt(21.2 ** 2 - 4 * 1.02 * c)) / (2 * 1.02)
+
+    def rock_factor(self, t=None):
+        """XRT signal against the crystal angle with the FEE slits closed horizontally on pink beam: Gaussian
+        (xrt_rock_rms_deg) around the angle where the SASE centre reflects; 1 with the slits open or the DCCM in."""
+        w = self.world
+        t = w.now() if t is None else t
+        sl = w.fee_slits
+        if sl is None or sl.xwidth.position > 0.5 or not self._pink(t):
+            return 1.0
+        p = w.params
+        th_opt = _xrt_gui_th(w.sase_centre(t), p['xrt_true_offset_deg'])
+        return math.exp(-0.5 * ((w.xrt.hxrsss.th.position - th_opt) / p['xrt_rock_rms_deg']) ** 2)
+
+    def profile(self, frames=5):
+        """Mean projection along the dispersion (xrt_npx px), pink SASE: Gaussian (sase_fwhm) at the SASE centre on
+        E(px) = E_centre + xrt_map_disp (px - npx/2), times the Fe foil transmission when the XRT foil is in."""
+        w = self.world
+        p, prof = w.params, w.profile
+        w.clock.sleep(0.1 * frames)
+        n = int(prof.xrt_npx)
+        e = self.e_centre() + float(prof.xrt_map_disp) * (np.arange(n) - n / 2.0)
+        s = 3000.0 * self.rock_factor() * np.exp(-LN2_4 * ((e - w.sase_centre(w.now())) / p['sase_fwhm']) ** 2)
+        if w.xrt.foil_in():
+            s = s * np.array([w.foil_T_real(v) for v in e])
+        return s + 3.0 * w.rng.standard_normal(n) / math.sqrt(max(int(frames), 1))
 
     def max_adu(self):
         w = self.world
@@ -987,10 +1089,17 @@ class SimZylaLine:
         p = w.params
         if sleep:
             w.clock.sleep(0.1 * frames)
-        px = (w.dccm.actual_eV - self.c0()) / p['xrt_c1'] + 0.3 * w.rng.standard_normal()
+        fw = p['zyla_fwhm_px']
+        if self._pink():            # pink SASE: the centroid of the spectrum on the GUI-formula energy axis
+            disp = float(w.profile.xrt_map_disp)
+            px = w.profile.xrt_npx / 2.0 + (w.sase_centre(w.now()) - self.e_centre()) / disp
+            px += 0.3 * w.rng.standard_normal()
+            fw = p['sase_fwhm'] / disp
+        else:
+            px = (w.dccm.actual_eV - self.c0()) / p['xrt_c1'] + 0.3 * w.rng.standard_normal()
         tot = self.total_now() * (1 + 0.01 * w.rng.standard_normal() / math.sqrt(max(frames, 1)))
         ok = 0 <= px < w.profile.xrt_npx
-        return dict(px=float(px), fwhm_px=p['zyla_fwhm_px'], total=float(tot), n=int(frames),
+        return dict(px=float(px), fwhm_px=fw, total=float(tot), n=int(frames),
                     ok=bool(ok), reason='' if ok else 'line off the Zyla', max=self.max_adu())
 
     __call__ = read

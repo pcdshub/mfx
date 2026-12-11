@@ -913,21 +913,34 @@ class User:
         one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
         return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
 
-    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0):
+    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0, slit_mm=0.15):
         """Whole XRT initial calibration at e_eV from a best guess (pink SASE, DCCM OUT): XRT to the GUI
-        position with the last offset, [op] slits closed -> rock, [op] slits open -> Fe foil out/in -> offset;
-        re-centre on the measured e_eV and foil check again if more than 1 eV off. Prompts at each hand step."""
-        return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil)
+        position with the last offset, FEE slits closed horizontally to slit_mm (the code moves sl1l0 when it may,
+        and puts the width back; slit_mm=None or no write access: [op] by hand) -> rock -> Fe foil out/in ->
+        offset; re-centre on the measured e_eV and foil check again if more than 1 eV off. Prompts at each step."""
+        return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil,
+                        slit_mm=slit_mm)
 
     def xrt_goto_guess(self, e_eV=7120.0, offset_deg=None, move=True):
-        """XRT to the GUI position for e_eV with the crystal angle offset (default: this shift's, else -1.84)."""
+        """XRT to the GUI position for e_eV with the crystal angle offset (default: this shift's profile value)."""
         return self._s3('xrt_goto_guess', e_eV=e_eV, offset_deg=offset_deg, move=move)
 
-    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True):
+    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True, slit_mm=None):
         """XRT crystal rocking scan for the slitted pink beam (FEE slits closed horizontally, line centred on the
-        camera): th from below over +-half deg, Zyla total / GD each point, peak set. Explicit call: allowed with
-        the XRT locked."""
-        return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak)
+        camera): th from below over +-half deg, Zyla total / GD each point, fit on the th readbacks, peak set.
+        slit_mm=0.15: the code closes the FEE slits for the scan and puts the width back. Explicit call: allowed
+        with the XRT locked."""
+        return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak, slit_mm=slit_mm)
+
+    def fee_slits(self, xwidth=None):
+        """FEE power slits SL1L0 (sl1l0): no argument prints the widths and whether this session may move them;
+        xwidth=<mm> moves the horizontal width and waits (vertical untouched)."""
+        return self._s3('fee_slits', xwidth=xwidth)
+
+    def xrt_line(self, frames=20, offset_deg=None):
+        """Read-only: XRT line centroid / FWHM / total and its energy (this shift's map, else the best guess from the
+        crystal angle and offset), with SET1 / SET2. Use at shift start to see what ACR delivered."""
+        return self._s3('xrt_line', frames=frames, offset_deg=offset_deg)
 
     def xrt_calibrate_foil(self, frames=100, disp=None, px_center=None, apply=True):
         """Pink XRT energy calibration after x.xrt_rock and the slits open again: Zyla with the XRT Fe foil out then

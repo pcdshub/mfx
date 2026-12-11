@@ -805,6 +805,17 @@ class Devices:
         return self.world.xrt if self.world is not None else self.ns('xrtspec')
 
     @property
+    def fee_slits(self):
+        """FEE power slits SL1L0 (hutch-python sl1l0: pcdsdevices PowerSlits, prefix SL1L0:POWER) or the sim; None
+        when the session has no such object."""
+        if self.world is not None:
+            return self.world.fee_slits
+        try:
+            return self.ns('sl1l0')
+        except Exception:
+            return None
+
+    @property
     def zyla(self):
         """ZylaLine (energy_calib) or its sim; read(frames) -> dict(px, fwhm_px, total, ...)."""
         if self.world is not None:
