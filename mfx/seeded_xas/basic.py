@@ -962,15 +962,32 @@ def fine_grids():
     return {'A': fa, 'B': fb}
 
 
-def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=None, tfs=None):
-    """Fine XANES loop: for each cycle, for grid A then B: x.goto(e_overlap) + x.overlap(read_s=3) (re-peaks the
-    seed), then basic_xanes(grid, dwell). Stops on Ctrl-C, on an overlap with no peak, or on a scan that is not
-    complete. One eLog line per scan and a summary at the end. Returns the list of (cycle, grid, run, status)."""
-    gr = grids or fine_grids()
+FINE_RUN_MAX_MIN = 8.5          # one DAQ run must stay under 9 min (Jungfrau 500 GiB file limit at ~10.6 min)
+FINE_S_PER_POINT_OVERHEAD = 0.6   # measured 12-11 run 94: about 0.5 s per point for the DCCM/SET1 moves
+
+
+def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=None, tfs=None, combine=True,
+               overlap_record=False):
+    """Fine XANES loop. combine=True (default, PI 12-11): per cycle one x.goto(e_overlap) + x.overlap (re-peaks the
+    seed; no DAQ run of its own unless overlap_record=True), then ONE basic_xanes run over grid A and B together
+    (sorted, duplicates once: ~70 points, ~5.5 min at 4 s). If that run would exceed FINE_RUN_MAX_MIN it falls
+    back to one run per grid. combine=False: the old two runs per cycle, each after its own overlap.
+    Stops on Ctrl-C, on an overlap with no peak, or on a scan that is not complete. One eLog line per scan and a
+    summary at the end. Returns the list of (cycle, grid, run, status)."""
+    gr = dict(grids or fine_grids())
+    if combine:
+        allg = sorted(set(round(float(e), 3) for g in gr.values() for e in g))
+        est = len(allg) * (dwell + FINE_S_PER_POINT_OVERHEAD) / 60.0
+        if est <= FINE_RUN_MAX_MIN:
+            gr = {'AB': allg}
+        else:
+            print(f"fine XANES: A+B together would take ~{est:.1f} min > {FINE_RUN_MAX_MIN} min (Jungfrau file "
+                  f"limit): one run per grid instead")
     done = []
     n_pts = {k: len(v) for k, v in gr.items()}
-    print(f"fine XANES: {cycles} cycles x grids {', '.join(f'{k} ({n} pts)' for k, n in n_pts.items())}, {dwell:g} s; "
-          f"~{sum(n_pts.values()) * (dwell + 4.0) / 60 + (2 if overlap else 0):.0f} min per cycle; Ctrl-C to stop")
+    per = sum(n * (dwell + FINE_S_PER_POINT_OVERHEAD) for n in n_pts.values()) / 60 + (0.7 * len(gr) if overlap else 0)
+    print(f"fine XANES: {cycles} cycles x {', '.join(f'grid {k} ({n} pts, ~{n * (dwell + FINE_S_PER_POINT_OVERHEAD) / 60:.1f} min)' for k, n in n_pts.items())}, "
+          f"{dwell:g} s; ~{per:.0f} min per cycle, ~{per * int(cycles) / 60:.1f} h total; Ctrl-C to stop")
     try:
         for c in range(int(cycles)):
             for name, g in gr.items():
@@ -978,7 +995,7 @@ def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=Non
                       f"{g[0]:.1f}-{g[-1]:.1f} eV) ===", flush=True)
                 if overlap:
                     goto(x, e_overlap)
-                    ov = globals()['overlap'](x, read_s=3.0)
+                    ov = globals()['overlap'](x, read_s=3.0, record=overlap_record)
                     if not ov or ov.get('peak_set1_eV') is None:
                         print(f"STOP: overlap before cycle {c} grid {name} found no peak (DG1 beam? seeding?)")
                         raise StopIteration

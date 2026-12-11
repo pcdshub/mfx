@@ -171,7 +171,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  basic      x.basic_xanes(grid=None, dwell=3, track=None|'th'|'all', tfs=None|True|False)  51 points, no guards, DCCM in or out
  rowland    x.rowland_scan(half=1.0, step=0.05, dwell=1.0)  C6 pitch scan around the present pitch, peak, set
  sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
- fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
+ fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A+B in ONE run per cycle (~70 pts), overlap first
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
  XRT cal    x.xrt_calibrate(7120)  (pink: best guess, slits closed -> rock, slits open -> foil, re-centre); parts:
             x.xrt_goto_guess(E) x.xrt_rock() x.xrt_calibrate_foil()
@@ -883,11 +883,13 @@ class User:
         of mfx_jet_min.fc: x.profile_set(ami_rowland_export='<prefix>:ana:jet_min:data')."""
         return self._basic('sample_change', name, emit_eV=emit_eV, rowland=rowland, half=half, step=step)
 
-    def fine_xanes(self, cycles=6, dwell=4.0, overlap=True, tfs=None):
-        """Ferricyanide fine XANES loop: per cycle, grid A (7100-7125, 0.5 eV in 7108-7125, 38 pts) then grid B
-        (7120-7138 at 0.5 eV + post-edge to 7160, 43 pts), each after x.goto(7120) + x.overlap(read_s=3).
-        ~13 min per cycle; stops on Ctrl-C, an overlap with no peak, or an incomplete scan."""
-        return self._basic('fine_xanes', cycles=cycles, dwell=dwell, overlap=overlap, tfs=tfs)
+    def fine_xanes(self, cycles=6, dwell=4.0, overlap=True, tfs=None, combine=True, overlap_record=False):
+        """Ferricyanide fine XANES loop. Default (combine=True): per cycle x.goto(7120) + x.overlap (no DAQ run of its
+        own), then ONE run over grid A (7100-7125, 0.5 eV in 7108-7125) and grid B (7120-7138 at 0.5 eV + post-edge
+        to 7160) together: ~70 points, ~5.5 min at 4 s. combine=False: one run per grid. Stops on Ctrl-C, an
+        overlap with no peak, or an incomplete scan."""
+        return self._basic('fine_xanes', cycles=cycles, dwell=dwell, overlap=overlap, tfs=tfs, combine=combine,
+                           overlap_record=overlap_record)
 
     def tfs_anchor(self, e_eV, z_mm=None):
         """Record this shift's best focus on the sample (focus scan at e_eV; z_mm None = stage now). Needed for
