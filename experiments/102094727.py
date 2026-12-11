@@ -830,11 +830,13 @@ class User:
         SET1 always from below. Prints a bar plot and SET1 - DCCM. One free-running DAQ run (record=False:
         none), points/overlap_runNNNN.csv; the peak offset becomes seed_offset_eV (start of every subscan). ~25 s.
         half=None: +-5 eV, preceded by a +-10 eV / 1 eV scan when no seed offset was measured this shift. Prints
-        peak / scan ends (seed line over the off-band level; 12/6 2.9-3.9, target >= 6)."""
+        peak / scan ends (seed line over the off-band level; 12/6 2.9-3.9, target >= 6). '*' marks where SET1 is
+        set. Returns nothing (no array echo); the result dict is x.last_overlap."""
         try:
             from mfx.seeded_xas.basic import overlap
-            return overlap(self, half=half, step=step, read_s=read_s, centre=centre, set_peak=set_peak, monitor=monitor,
-                           record=record, update_offset=update_offset, backlash=backlash)
+            self.last_overlap = overlap(self, half=half, step=step, read_s=read_s, centre=centre, set_peak=set_peak,
+                                        monitor=monitor, record=record, update_offset=update_offset, backlash=backlash)
+            return None          # no echo of the arrays in IPython; the result is in x.last_overlap
         except Exception as e:
             print(f"FAIL overlap: {type(e).__name__}: {e}")
 

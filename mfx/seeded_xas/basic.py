@@ -457,9 +457,6 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     t = np.array([q[1] for q in rows], float)
     ok = np.isfinite(t)
     top = np.nanmax(t) if ok.any() else float('nan')
-    for r, v, sig, gd in rows:
-        bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
-        print(f"  SET1 {r:9.2f}   T {v:11.4g}   {bar}")
     peak, edge = None, False
     # 12-06 run 56: DG1 read its pedestal the whole scan (no beam in the hutch) and the noise maximum was taken as
     # the peak (seed_offset -17.1 eV). No peak without contrast: max / median of the ratio must exceed min_contrast.
@@ -468,7 +465,6 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     fin = [v for v in t if np.isfinite(v)]
     ends = float(np.mean(fin[:2] + fin[-2:])) if len(fin) >= 4 else float('nan')
     poe = (top / ends) if (ends == ends and ends > 0) else float('nan')
-    print(f"  seed line / off-band (peak / scan ends): {poe:.2f}   ({PEAK_OVER_ENDS_REF})")
     if not (contrast >= min_contrast):
         print(f"NO PEAK: contrast {contrast:.2f} < {min_contrast} (flat {mon_key}/GD: no beam on {mon_key}, or the "
               f"seed is outside the window); seed_offset_eV and SET1 not changed")
@@ -481,6 +477,13 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
         else:
             peak, edge = rows[i][0], True
             print("NOTE maximum at the scan edge: widen half= or move centre= (seed_offset_eV not updated)")
+    # bar plot; '*' marks the step nearest to where SET1 is set (the peak), with the peak value
+    jmark = int(np.argmin([abs(q[0] - peak) for q in rows])) if (peak is not None and set_peak and rows) else None
+    for j, (r, v, sig, gd) in enumerate(rows):
+        bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
+        mark = f" *  <- SET1 set to {peak:.2f}" if j == jmark else ''
+        print(f"  SET1 {r:9.2f}   T {v:11.4g}   {bar}{mark}")
+    print(f"  seed line / off-band (peak / scan ends): {poe:.2f}   ({PEAK_OVER_ENDS_REF})")
     if peak is not None and set_peak:
         vr.write(peak - 1.0, settle_s=0.0)
         vr.write(peak, settle_s=settle)
