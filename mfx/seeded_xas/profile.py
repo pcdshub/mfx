@@ -208,7 +208,7 @@ class XRTProfile:
     xrt_map_disp: float = 0.05793          # eV/px, djr notch runs 42-46 (agent 0.05804)
     xrt_map_th: Optional[float] = None
     xrt_map_tth: Optional[float] = None
-    xrt_crystal_offset_deg: float = -1.84                 # PI 12-06: XRT GUI at a DCCM-calibrated energy, crystal angle difference (12-04: -1.88)
+    xrt_crystal_offset_deg: float = -1.96                 # PI 12-11 morning (manual); 12-06 -1.84, 12-04 -1.88
     xrt_window_eV: Tuple[float, float] = (7085.0, 7160.0)  # DECIDED (D29)
     xrt_sevr_pv: str = 'XRT:HXS:TRNS.SEVR'
 
