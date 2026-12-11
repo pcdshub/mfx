@@ -118,7 +118,7 @@ class SimWorld:
             o_base=3.0, o_amp=1.0, drift_eV_per_h=0.0, jump_eV=0.0, jump_above_eV=7120.0,
             gd_mJ=2.0, gd_rel=0.10, ca_rate_hz=10.0, gd_rate_hz=10.0,
             xrt_c1=0.03, xrt_px_park=1024.0, zyla_fwhm_px=15.0,
-            xrt_true_offset_deg=-1.96, xrt_rock_rms_deg=0.03, xrt_th_short_deg=0.0,
+            xrt_true_offset_deg=-1.96, xrt_rock_rms_deg=0.03, xrt_th_short_deg=0.0, xrt_tth_offset_eV=-4.5,
             foil_edge_real=7111.2, foil_jump=1.5, foil_mu_pre=0.3, foil_gamma=1.0,
             insert_s=25.0, leave_after_s=60.0, daq_lost_after_s=60.0,
             waist_offset_mm=6.0, lens_t=0.196, dg2_lens_shift_mm=0.3, ip_lens_shift_px=12.0,
@@ -893,9 +893,9 @@ def _xrt_gui_th(e_eV, offset_deg=0.0):
 
 
 class SimAxis:
-    """Positioner look-alike (motor, slit gap): position, move / mv / umv(value, wait, timeout), setpoint.write_access,
-    readback.get(). ``short``: the axis stops that far short of its target (XRT th on 12-11: 0.004-0.008 deg);
-    ``fail``: an exception the next move raises (a motor fault)."""
+    """Motor look-alike: position, move / mv / umv(value, wait, timeout), readback.get(). ``short``: the axis stops
+    that far short of its target (XRT th on 12-11: 0.004-0.008 deg); ``fail``: an exception the next move raises
+    (a motor fault)."""
 
     def __init__(self, world, name, position=0.0, speed=1.0, short=0.0):
         from types import SimpleNamespace
@@ -903,8 +903,7 @@ class SimAxis:
         self._pos = float(position)
         self.speed, self.short = float(speed), float(short)
         self.fail = None
-        self.setpoint = SimpleNamespace(write_access=True)
-        self.readback = SimpleNamespace(get=lambda: self._pos)
+        self.readback = SimpleNamespace(get=lambda **kw: self._pos)
 
     @property
     def position(self):
@@ -925,14 +924,119 @@ class SimAxis:
     mv = umv = move
 
 
-class SimSlits:
-    """FEE power slits SL1L0 look-alike (pcdsdevices PowerSlits, prefix SL1L0:POWER): xwidth / ywidth gaps in mm,
-    nominal 2.5 x 2.5 mm (MFX atef checkout)."""
+class _SimSig:
+    """ophyd signal look-alike: get(**kw) -> fn() (the published value), put(value, wait=False) -> putter(value),
+    ``connected`` / ``write_access`` flags, wait_for_connection(timeout)."""
 
-    def __init__(self, world, prefix='SL1L0:POWER', width=2.5):
-        self.prefix = prefix
-        self.xwidth = SimAxis(world, prefix + ':XWID_REQ', width, speed=0.5)
-        self.ywidth = SimAxis(world, prefix + ':YWID_REQ', width, speed=0.5)
+    def __init__(self, fn, putter=None, pvname=''):
+        self._fn, self._putter, self.pvname = fn, putter, pvname
+        self.connected, self.write_access = True, putter is not None
+
+    def get(self, **kw):
+        return self._fn()
+
+    def put(self, value, wait=False, **kw):
+        if not self.connected:
+            raise TimeoutError(f"{self.pvname} not connected")
+        if not self.write_access or self._putter is None:
+            raise PermissionError(f"no write access to {self.pvname}")
+        self._putter(value)
+
+    def wait_for_connection(self, timeout=2.0):
+        if not self.connected:
+            raise TimeoutError(f"{self.pvname} could not connect within {float(timeout):.1f}-second timeout")
+
+
+class _SimSlitAxis:
+    """Slit axis look-alike (pcdsdevices BeckhoffSlitPositioner): setpoint (the *_REQ request; get = *_REQ_RBV),
+    readback (ACTUAL_*_RBV), position = the readback."""
+
+    def __init__(self, readback, setpoint):
+        self.readback, self.setpoint = readback, setpoint
+
+    @property
+    def position(self):
+        return self.readback.get()
+
+
+class SimSlits:
+    """FEE power slits SL1L0 look-alike (pcdsdevices PowerSlits, prefix SL1L0:POWER) with the PLC behaviour
+    (lcls-plc-lfe-motion FB_SLITS + FB_StatePTPMove): nominal 10.0 x 10.0 mm (12-11); the x blades move only when
+    XWID_REQ changes (the held value again does nothing) and a request written while they move is lost; ``speed``
+    mm/s in width (0.36, archiver 12-11). The IOC publishes the blade DMOVs, ACTUAL_XWIDTH and XWID_REQ_RBV every
+    ``poll`` s (stale in between; the readback ``rbv_lag`` s after the DMOVs). Hooks: ``refuse(width) -> True``: the
+    PLC takes the request but does not move (PMPS aperture); ``fault = True``: the next move stops halfway (blade
+    fault). ``x_centre`` / ``x_centre_req``: ACTUAL_XCENTER / XCEN_REQ. ``xwidth_at(t)`` is the true width;
+    ``set_now(w)`` puts the blades and the request at w at once (test setup)."""
+
+    def __init__(self, world, prefix='SL1L0:POWER', width=10.0, height=10.0, speed=0.36, poll=1.0):
+        self.world, self.prefix = world, prefix
+        self.speed, self.poll, self.rbv_lag = float(speed), float(poll), 0.0
+        self.refuse, self.fault = None, False
+        self.x_centre, self.x_centre_req = 0.0006, 0.0          # 12-11: ACTUAL_XCENTER 0.0006, XCEN_REQ 0.0
+        self.lost, self.refused = [], []
+        self.set_now(width)
+        sig = lambda fn, suffix, putter=None: _SimSig(fn, putter, f"{prefix}:{suffix}")     # noqa: E731
+        self.xwidth = _SimSlitAxis(sig(lambda: round(self.xwidth_at(self._polled(self.rbv_lag)), 4),
+                                       'ACTUAL_XWIDTH_RBV'),
+                                   sig(lambda: self._req_at(self._polled()), 'XWID_REQ', self._request))
+        self.ywidth = _SimSlitAxis(sig(lambda: float(height), 'ACTUAL_YWIDTH_RBV'),
+                                   sig(lambda: float(height), 'YWID_REQ'))
+        self.xcenter = _SimSlitAxis(sig(lambda: self.x_centre, 'ACTUAL_XCENTER_RBV'),
+                                    sig(lambda: self.x_centre_req, 'XCEN_REQ'))
+        for b in ('north', 'south', 'top', 'bottom'):
+            setattr(self, 'done_' + b, sig(lambda b=b: self._dmov(b), f"{b.upper()}:DMOV_RBV"))
+
+    def set_now(self, xwidth):
+        """Blades and request at xwidth now: no move, no write logged (test setup)."""
+        t = self.world.now() - 2 * self.poll
+        self._segs = [(t, float(xwidth), float(xwidth))]     # x blade moves (t0, from, to)
+        self._reqs = [(t, float(xwidth))]                    # XWID_REQ writes (t, value)
+
+    def _seg(self, t):
+        return next((g for g in reversed(self._segs) if g[0] <= t), self._segs[0])
+
+    def xwidth_at(self, t):
+        """True x width (mm) at time t."""
+        t0, a, b = self._seg(t)
+        d, run = b - a, self.speed * max(0.0, t - t0)
+        return b if run >= abs(d) else a + math.copysign(run, d)
+
+    def xwidth_now(self):
+        return self.xwidth_at(self.world.now())
+
+    def moving_at(self, t):
+        t0, a, b = self._seg(t)
+        return t0 <= t < t0 + abs(b - a) / self.speed
+
+    def _polled(self, lag=0.0):
+        """Time of the last IOC poll (every poll s; lag s after the DMOV poll)."""
+        return math.floor((self.world.now() - lag) / self.poll) * self.poll + lag
+
+    def _req_at(self, t):
+        return next((v for t0, v in reversed(self._reqs) if t0 <= t), self._reqs[0][1])
+
+    def _dmov(self, blade):
+        return 0 if blade in ('north', 'south') and self.moving_at(self._polled()) else 1
+
+    def _request(self, value):
+        """XWID_REQ write: FB_SLITS starts the x blades only on a changed request, FB_StatePTPMove only when idle."""
+        w = self.world
+        t, v = w.now(), float(value)
+        w.log_write(self.prefix + ':XWID_REQ', v, 'put')
+        held = self._reqs[-1][1]
+        self._reqs.append((t, v))
+        if v == held:
+            return
+        if self.moving_at(t):
+            self.lost.append(v)
+            return
+        if self.refuse is not None and self.refuse(v):
+            self.refused.append(v)
+            return
+        a = self.xwidth_at(t)
+        self._segs.append((t, a, a + (v - a) / 2.0 if self.fault else v))
+        self.fault = False
 
 
 class SimHXRSS:
@@ -1046,10 +1150,11 @@ class SimZylaLine:
         return w.dccm.state(w.now() if t is None else t, raw=True) == 'OUT'
 
     def e_centre(self):
-        """Real energy at the camera centre (pink): inverse XRT GUI formula at the crystal angle, true offset."""
+        """Real energy at the camera centre (pink): the GUI energy of the camera arm angle tth plus xrt_tth_offset_eV
+        (12-11: tth 79.7786, the GUI 7120, is 7115.5 eV). The crystal angle th sets only the intensity (rock_factor)."""
         w = self.world
-        c = 140.08 + w.params['xrt_true_offset_deg'] - w.xrt.hxrsss.th.position
-        return 1000.0 * (21.2 - math.sqrt(21.2 ** 2 - 4 * 1.02 * c)) / (2 * 1.02)
+        c = 140.08 - (w.xrt.hxrsss.tth.position + 1.91) / 2.0
+        return 1000.0 * (21.2 - math.sqrt(21.2 ** 2 - 4 * 1.02 * c)) / (2 * 1.02) + w.params['xrt_tth_offset_eV']
 
     def rock_factor(self, t=None):
         """XRT signal against the crystal angle with the FEE slits closed horizontally on pink beam: Gaussian
@@ -1057,7 +1162,7 @@ class SimZylaLine:
         w = self.world
         t = w.now() if t is None else t
         sl = w.fee_slits
-        if sl is None or sl.xwidth.position > 0.5 or not self._pink(t):
+        if sl is None or sl.xwidth_at(t) > 0.5 or not self._pink(t):
             return 1.0
         p = w.params
         th_opt = _xrt_gui_th(w.sase_centre(t), p['xrt_true_offset_deg'])
