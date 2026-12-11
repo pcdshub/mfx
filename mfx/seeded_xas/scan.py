@@ -623,7 +623,8 @@ class DaqError(RuntimeError):
 
 class DaqRun:
     """Free-running LCLS-II DAQ run: configured -> setRecord -> running; end: configured,
-    setRecord(False). Never a step transition, never paused (D34)."""
+    setRecord(False), then back to running WITHOUT recording, the default operational state (PI 12-11: AMI and
+    the monitors keep data). Never a step transition, never paused (D34)."""
 
     def __init__(self, devices, clock=None, state_timeout: float = DAQ_STATE_TIMEOUT_S,
                  begin_timeout: float = DAQ_BEGIN_TIMEOUT_S, printer=print):
@@ -719,6 +720,7 @@ class DaqRun:
             return False
 
     def end(self) -> None:
+        """End the recorded run and leave the DAQ running with record off (default operational state)."""
         if self.ctrl is None or not self.started:
             return
         try:
@@ -726,6 +728,15 @@ class DaqRun:
             self._wait('configured')
         finally:
             self.ctrl.setRecord(False)
+            try:
+                self.ctrl.setState('running')
+                self._wait('running', self.begin_timeout)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                self.print(f"WARNING DAQ not back to running (record off): {type(e).__name__}: {e}; "
+                           f"set it to running from the DAQ GUI")
+            self.started = False
 
 
 # ---------------------------------------------------------------------------
