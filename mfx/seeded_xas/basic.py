@@ -59,6 +59,63 @@ class XrtTracker:
 PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 0 OPEN, 1/2 CLOSED
 
 
+class AmiReader:
+    """Reads AMI PvExport PVs: Channel Access if it connects, else PV Access (p4p) directly to the AMI export host
+    (profile ami_export_pva_hosts; the hutch CA search does not reach the DRP network, 12-11). mean(pvs, dwell):
+    average of the exported values sampled every 0.2 s over dwell s (each export is already an N-shot mean)."""
+
+    def __init__(self, x, test_pv):
+        self.mode, self.ctx = None, None
+        self.dev = getattr(x, 'dev', None)
+        if getattr(self.dev, 'world', None) is not None:       # simulator: its AMI PVs live in the sim world
+            self.mode = 'sim'
+            return
+        try:
+            import epics
+            if epics.caget(test_pv, timeout=1.5) is not None:
+                self.mode = 'ca'
+                self._ca = epics
+                return
+        except Exception:
+            pass
+        try:
+            from p4p.client.thread import Context
+            hosts = getattr(x.profile, 'ami_export_pva_hosts', 'drp-srcf-mon006')
+            self.ctx = Context('pva', conf={'EPICS_PVA_ADDR_LIST': hosts, 'EPICS_PVA_AUTO_ADDR_LIST': 'NO'},
+                               useenv=False)
+            float(self.ctx.get(test_pv, timeout=3.0))
+            self.mode = 'pva'
+        except Exception as e:
+            self.err = f"{type(e).__name__}: {e}"
+            self.mode = None
+
+    def get(self, pv):
+        try:
+            if self.mode == 'sim':
+                return _f(self.dev.get(pv))
+            if self.mode == 'ca':
+                return _f(self._ca.caget(pv, timeout=1.0))
+            if self.mode == 'pva':
+                return _f(self.ctx.get(pv, timeout=1.0))
+        except Exception:
+            pass
+        return float('nan')
+
+    def mean(self, pvs, dwell):
+        import numpy as np
+        t_end = time.time() + float(dwell)
+        acc = {pv: [] for pv in pvs}
+        while True:
+            for pv in pvs:
+                v = self.get(pv)
+                if v == v:
+                    acc[pv].append(v)
+            if time.time() >= t_end:
+                break
+            time.sleep(0.2)
+        return {pv: (float(np.mean(v)) if v else float('nan'), len(v)) for pv, v in acc.items()}
+
+
 def tfs_target(profile, e_eV, anchor=None):
     """TFS stage z (mm) that keeps the focus on the sample at e_eV: the model track (profile.tfs_track, lenses
     4, 5, 6, no prefocus, about -1.25 mm/eV) shifted to pass through the measured anchor (E, z)."""
@@ -608,6 +665,8 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     # signal: 'roi' = the alignment box of mfx_rowland_align.fc (open in Y: all rows, cols 240-345; the line moves
     # along Y with the pitch) or 'frame' = the whole filtered frame. Centroid row/col read at every point.
     base = (export or getattr(p, 'ami_rowland_export', None) or '').rstrip(':')
+    if '<' in base:                          # a placeholder left in the profile: use the MFX default name
+        base = 'ami:ana:graph:data'
     name = {'roi': 'rowland_roi', 'frame': 'rowland_frame'}[signal]
     roi_pv = roi_pv or (f"{base}:{name}" if base else (getattr(p, 'ami_rowland_roi_pv', None) if signal == 'roi' else None))
     dg1_pv = dg1_pv or (f"{base}:rowland_dg1" if base else getattr(p, 'ami_rowland_dg1_pv', None))
@@ -621,13 +680,21 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     if lo_lim < hi_lim and (pos[0] - backlash < lo_lim or pos[-1] > hi_lim):
         raise ValueError(f"scan {pos[0] - backlash:.3f}..{pos[-1]:.3f} outside the soft limits {lo_lim}..{hi_lim}")
     live = bool(roi_pv)
+    rdr = None
+    if live:
+        rdr = AmiReader(x, roi_pv)
+        if rdr.mode is None:
+            print(f"rowland_scan: AMI export {roi_pv} not readable by CA or PVA ({getattr(rdr, 'err', '')}): is "
+                  f"mfx_jet_min.fc (or mfx_rowland_align.fc) loaded and applied in AMI?")
+            live = False
+        else:
+            print(f"rowland_scan: AMI export read by {rdr.mode.upper()}")
     print(f"rowland_scan: {mpv} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} ({len(pos)} points, {dwell:g} s each), "
           f"start {p0:.3f}; signal {'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}"
           f"{' / ' + dg1_pv if live and dg1_pv else ''}")
     if not live:
-        print("\033[1;31m!!! no AMI export set: the scan records but cannot find the peak live (12-06 run 49).\n"
-              "!!! x.profile_set(ami_rowland_export='<prefix>:ana:rowland_align:data') from the PvExport labels of "
-              "mfx_rowland_align.fc\033[0m")
+        print("\033[1;31m!!! no live AMI signal: the scan records but cannot find the peak live.\n"
+              "!!! Load and apply mfx_jet_min.fc in AMI (exports ami:ana:graph:data:rowland_roi / rowland_dg1)\033[0m")
         ask = getattr(x, '_ask', input)
         if str(ask("rowland_scan without live signal? type 'go' to record anyway, Enter to stop: ")).strip().lower() != 'go':
             print("rowland_scan: not started")
@@ -651,16 +718,16 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
             time.sleep(settle)
             t0 = time.time()
             if live:
-                rd = d.read_mean(roi_pv, dg1_pv, dwell) if dg1_pv else d.read_mean(roi_pv, None, dwell)
-                sig, nrm = rd.get('signal'), rd.get('norm')
+                rd = rdr.mean([roi_pv] + ([dg1_pv] if dg1_pv else []), dwell)
+                sig, n = rd[roi_pv]
+                nrm = rd[dg1_pv][0] if dg1_pv else float('nan')
                 v = (sig / nrm) if (dg1_pv and nrm and np.isfinite(nrm) and nrm > 0) else sig
-                n = rd.get('n_signal')
             else:
                 time.sleep(dwell)
                 sig = nrm = v = float('nan')
                 n = 0
-            rr = _f(d.get(row_pv)) if row_pv else float('nan')
-            cc = _f(d.get(col_pv)) if col_pv else float('nan')
+            rr = rdr.get(row_pv) if (row_pv and rdr is not None and live) else float('nan')
+            cc = rdr.get(col_pv) if (col_pv and rdr is not None and live) else float('nan')
             rows.append(dict(pos=q, rbv=float(m.position), value=v, roi=sig, dg1=nrm, n=n, row=rr, col=cc,
                              t0=t0, t1=time.time()))
     except KeyboardInterrupt:

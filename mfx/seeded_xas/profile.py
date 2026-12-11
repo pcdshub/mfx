@@ -324,7 +324,11 @@ class AmiExports:
     ami_subscan_seq_pv: Optional[str] = None
     ami_subscan_dccm_pv: Optional[str] = None
     ami_subscan_ok_pv: Optional[str] = None
-    ami_rowland_export: Optional[str] = None   # e.g. '<prefix>:ana:rowland_align:data' (mfx_rowland_align.fc PvExport labels)
+    # MFX AMI export: 'ami-export ... ami' (mfx.py) + 'ana' + default graph name 'graph' (PI/agent 12-11, read live:
+    # ami:ana:graph:data:rowland_roi). Served from the AMI manager host on the DRP network: Channel Access from the
+    # hutch may not find it, so reads fall back to PV Access with this address list.
+    ami_rowland_export: Optional[str] = 'ami:ana:graph:data'
+    ami_export_pva_hosts: str = 'drp-srcf-mon006'
     ami_rowland_roi_pv: Optional[str] = None   # mfx_rowland_align.fc PvExport 'rowland_roi' (name from its label)
     ami_rowland_dg1_pv: Optional[str] = None   # mfx_rowland_align.fc PvExport 'rowland_dg1'
     ami_stale_s: float = 10.0                             # ASSUMED
