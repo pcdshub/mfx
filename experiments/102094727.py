@@ -174,7 +174,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
  XRT cal    x.xrt_calibrate(7120)  (pink: best guess; the code closes the FEE slits sl1l0 -> rock -> puts them
-            back -> Fe foil -> map, which follows tth); parts: x.xrt_goto_guess(E) x.xrt_rock(slit_mm=0.15)
+            back -> Fe foil -> map, which follows tth); parts: x.xrt_goto_guess(E) x.xrt_rock(slit_mm=0)
             x.xrt_calibrate_foil(); x.xrt_line() where the beam is (read only); x.fee_slits() widths, x.fee_slits(mm)
  seeding    x.seed_quality(label='sase') once with SASE, then x.seed_quality() while ACR tunes (DCCM out; posts to the eLog, elog=False prints only)
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
@@ -914,12 +914,13 @@ class User:
         one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
         return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
 
-    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0, slit_mm=0.15):
+    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0, slit_mm=0.0):
         """Whole XRT initial calibration at e_eV from a best guess (pink SASE, DCCM OUT): XRT to the GUI
-        position with the crystal angle offset, FEE slits closed horizontally to slit_mm (0-1 mm; the code moves
-        sl1l0 when it may and puts the width back; slit_mm=None, no write access or slits already narrow: [op] by
-        hand) -> rock -> [op] Enter with the slits open -> Fe foil out/in -> camera-centre energy, pixel map and
-        reference (the map follows tth; no re-centre, the offset stays). Prompts at each step."""
+        position with the crystal angle offset, FEE slits closed horizontally to slit_mm (0-1 mm; 0 = the PI's
+        SL1L0 gap of 25 um, nominal reading '0'; the code moves sl1l0 when it may and puts the width back;
+        slit_mm=None, no write access or slits already narrow: [op] by hand) -> rock -> [op] Enter with the slits
+        open -> Fe foil out/in -> camera-centre energy, pixel map and reference (the map follows tth; no re-centre,
+        the offset stays). Prompts at each step."""
         return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil,
                         slit_mm=slit_mm)
 
@@ -930,7 +931,7 @@ class User:
     def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True, slit_mm=None):
         """XRT crystal rocking scan for the slitted pink beam (FEE slits closed horizontally, line centred on the
         camera): th from below over +-half deg, Zyla total / GD each point, fit on the th readbacks, peak set
-        (stopped: back to the start). slit_mm=0.15: the code closes the FEE slits for the scan (from an open width
+        (stopped: back to the start). slit_mm=0: the code closes the FEE slits for the scan (from an open width
         only) and puts the width back. Explicit call: allowed with the XRT locked."""
         return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak, slit_mm=slit_mm)
 

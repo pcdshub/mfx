@@ -414,7 +414,7 @@ E_FE = 7111.2
 XRT_TTH_CENTRE_OFFSET_EV = -4.5   # camera centre real energy - GUI energy of tth (12-11 run 84; 12-06 -5.3)
 
 FEE_SLITS_NAME = 'sl1l0'      # FEE power slits SL1L0:POWER (pcdsdevices PowerSlits), loaded in every mfx3 session
-XRT_ROCK_SLIT_MM = 0.15       # horizontal FEE slit width for the XRT rock (PI: 0.1-0.2 mm; 12-11 by hand 0.0)
+XRT_ROCK_SLIT_MM = 0.0        # x width for the XRT rock: PI 12-11 SL1L0 gap 25 um = nominal reading '0'
 FEE_SLIT_TOL_MM = 0.02        # 'already there': no write
 FEE_SLIT_OPEN_MIN_MM = 1.0    # an x width below this is narrowed (12-11 nominal 10.0 x 10.0 mm)
 FEE_SLIT_MAX_MM = 12.0        # x.fee_slits refuses other widths (0-12 mm) unless force=True
@@ -468,7 +468,7 @@ def _slit_timeout(dw):
 def _check_slit_mm(slit_mm):
     """ValueError unless 0 <= slit_mm <= 1 mm (the x width for the rock)."""
     if not 0.0 <= float(slit_mm) <= 1.0:
-        raise ValueError(f"slit_mm={slit_mm}: the x width for the rock is 0-1 mm (PI 0.1-0.2; 12-11 by hand 0.0)")
+        raise ValueError(f"slit_mm={slit_mm}: the x width for the rock is 0-1 mm (PI 12-11: 0, a 25 um gap)")
 
 
 def _slits(x):
@@ -963,8 +963,9 @@ def _rock_slitted(x, slit_mm, held):
             s, why = None, f"{FEE_SLITS_NAME} not idle ({type(e).__name__}: {e})"
     if s is not None:
         w = float(slit_mm)
-        ans = _choice(x, f"FEE slits {FEE_SLITS_NAME}: the code closes the x width {w0:.2f} -> {w:.2f} mm for the XRT "
-                         f"rock (~{abs(w0 - w) / FEE_SLIT_SPEED_MM_S:.0f} s each way) and puts {back:.2f} mm back "
+        ans = _choice(x, f"FEE slits {FEE_SLITS_NAME}: the code closes the x width {w0:.2f} -> {w:.2f} mm"
+                         f"{' (nominal 0: a 25 um gap, PI 12-11)' if w == 0 else ''} for the XRT rock "
+                         f"(~{abs(w0 - w) / FEE_SLIT_SPEED_MM_S:.0f} s each way) and puts {back:.2f} mm back "
                          f"afterwards. Enter to go, 'hand' to do the slits by hand, 'skip' to skip the rock, 'stop' "
                          f"to end: ", ('', 'hand', 'skip', 'stop'))
         if ans in ('stop', 'skip'):
