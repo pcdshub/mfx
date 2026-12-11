@@ -176,6 +176,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  XRT cal    x.xrt_calibrate(7120)  (pink: best guess, slits closed -> rock, slits open -> foil, re-centre); parts:
             x.xrt_goto_guess(E) x.xrt_rock() x.xrt_calibrate_foil()
  seeding    x.seed_quality(label='sase') once with SASE, then x.seed_quality() while ACR tunes (DCCM out; posts to the eLog, elog=False prints only)
+ static     x.static(seconds=60, label='', n=1)  recorded run(s), nothing moves; DG1/GD + setpoints + eLog
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
             x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments (stretch goal); the code writes K (SET2) per segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
@@ -942,6 +943,12 @@ class User:
         energy per pulse, G_pulse / G_mJ vs the 'sase' reference (x.seed_quality(label='sase') with SASE; else
         12/6). ~3 s; repeat while ACR tunes. Posts the line to the eLog (elog=False: print only)."""
         return self._s3('seed_quality', frames=frames, band_eV=band_eV, label=label, ref=ref, elog=elog)
+
+    def static(self, seconds=60.0, label='', n=1, record=True):
+        """Static scan: NOTHING moves. n recorded DAQ runs of `seconds` (<= 8.5 min) at the present settings, e.g.
+        x.static(120, 'SASE tuned by ACR') while parked. Per run: DG1/GD mean, setpoints/readbacks at the start,
+        points/static_runNNNN.csv (one dwell row = the whole run) and an eLog line."""
+        return self._s3('static', seconds=seconds, label=label, n=n, record=record)
 
     def seed_check(self, e_set1=None):
         """Read-only: seed crystal pitch/X/Y/yaw and chicane vs the 12-06 values and the pitch-vs-SET1 fit; whether

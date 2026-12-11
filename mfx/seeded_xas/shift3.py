@@ -701,3 +701,63 @@ def seed_quality(x, frames=30, band_eV=1.0, label=None, ref='sase', elog=True):
         x.log(txt)
     return dict(frac=fr_fixed, frac_own=fr_own, gd=gd, in_band_mJ=inb, G_pulse=g_pulse, G_mJ=g_mj, peak_px=ip,
                 fwhm_eV=fwhm_eV)
+
+
+def static(x, seconds=60.0, label='', n=1, record=True, read_s=None):
+    """Static (stationary) scan: NOTHING moves. n recorded DAQ runs of `seconds` each at the present DCCM / SET1 /
+    SET2 / TFS / Rowland (e.g. while ACR tunes, or a SASE / seeded reference point). Per run: a live CA mean of
+    DG1 / GD over the run, the setpoints and readbacks at the start, a points CSV (points/static_runNNNN.csv,
+    one dwell row = the whole run, so offline shots are assigned by host time like any scan) and one eLog line.
+    Ctrl-C ends the current run (still documented). Every run < 9 min (Jungfrau file limit)."""
+    import csv as _csv
+    d, p = x.dev, x.profile
+    seconds = float(seconds)
+    if seconds > 8.5 * 60:
+        raise ValueError(f"{seconds:g} s is over the 8.5 min run limit (Jungfrau 500 GiB at ~10.6 min); use n=")
+    vr, kr = VernierRequest(d, d.clock), KRequest(d)
+    ped = float(p.dg1_pedestal)
+    out_rows = []
+    for k in range(int(n)):
+        st = dict(label=label, set1_eV=vr.get(), set2_eV=kr.get(), dccm_rbv_eV=d.dccm_rbv_eV()[0],
+                  dccm_state=d.dccm_state(), seed_offset_eV=getattr(p, 'seed_offset_eV', None))
+        try:
+            st['tfs_z_mm'] = float(d.tfs.translation.position)
+        except Exception:
+            st['tfs_z_mm'] = float('nan')
+        try:
+            st['att_T'] = float(d.att_T())
+        except Exception:
+            st['att_T'] = float('nan')
+        daq = basic.DaqRun(d, d.clock, printer=print)
+        run, rd = None, {}
+        t0 = time.time()
+        try:
+            run = daq.begin(record)
+            print(f"static {k + 1}/{int(n)}: run {run}, {seconds:g} s, nothing moves (Ctrl-C ends this run)")
+            rd = d.read_mean(p.throughput_monitors['DG1'], p.gas_detector_pv, seconds) or {}
+        except KeyboardInterrupt:
+            print("static: run ended early (Ctrl-C)")
+        finally:
+            try:
+                daq.end()
+            except Exception as ex:
+                print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
+        t1 = time.time()
+        sig, gd = _f(rd.get('signal')), _f(rd.get('norm'))
+        row = dict(st, run=run, t_dwell_start=t0, t_dwell_end=t1, seconds=t1 - t0, dg1=sig - ped, gd_mJ=gd,
+                   dg1_per_mJ=(sig - ped) / gd if gd and gd > 0 else float('nan'), n_dg1=rd.get('n_signal'))
+        name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
+        f = x.shift_dir / 'points' / f"static_{name}.csv"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, 'w', newline='') as fh:
+            w = _csv.DictWriter(fh, fieldnames=['point'] + list(row))
+            w.writeheader()
+            w.writerow(dict(point=0, **row))
+        msg = (f"static {name}{(' [' + label + ']') if label else ''}: {t1 - t0:.0f} s, nothing moved; "
+               f"DCCM {st['dccm_state']} {st['dccm_rbv_eV']:.2f} eV, SET1 {st['set1_eV']:.2f}, SET2 {st['set2_eV']:.2f}, "
+               f"TFS {st['tfs_z_mm']:.1f} mm, T {st['att_T']:.2g}; DG1 {row['dg1']:.0f} per shot (CA, minus "
+               f"{ped:.0f}), GD {gd:.3f} mJ, DG1/mJ {row['dg1_per_mJ']:.0f}; points {f}")
+        print(msg)
+        x.log(msg)
+        out_rows.append(row)
+    return out_rows
