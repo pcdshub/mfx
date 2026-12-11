@@ -635,12 +635,13 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.
 SEEDQ_12_06 = dict(sase=dict(frac=0.068, gd=0.965), seeded=dict(frac=0.11, gd=0.54))   # specfrac.py, runs 51 / 54-55
 
 
-def seed_quality(x, frames=30, band_eV=1.0, label=None, ref='sase'):
+def seed_quality(x, frames=30, band_eV=1.0, label=None, ref='sase', elog=False):
     """XRT pink spectrum (DCCM OUT), `frames` Zyla frames: fraction of the spectrum inside a band_eV band at the
     mean peak (fixed band, what a fixed DCCM passes), the same with the band on each frame's own peak, spike
     FWHM, and the in-band energy per pulse = fraction x GD. Compared with this shift's reference measured with
     label='sase' (else the 12/6 numbers): G_pulse = in-band per pulse / SASE in-band per pulse; G_mJ the same
-    per mJ. label= stores this measurement under that name ('sase', 'seeded', ...). ~frames/10 s. eLog line."""
+    per mJ. label= stores this measurement under that name ('sase', 'seeded', ...). ~frames/10 s.
+    elog=True also posts the line to the eLog (default: print only, for repeated calls while ACR tunes)."""
     import numpy as np
     p, d = x.profile, x.dev
     if d.dccm_state() == 'IN':
@@ -696,6 +697,7 @@ def seed_quality(x, frames=30, band_eV=1.0, label=None, ref='sase'):
         store[label] = dict(frac=fr_fixed, gd=gd)
         txt += f"  [stored as '{label}']"
     print(txt)
-    x.log(txt)
+    if elog:
+        x.log(txt)
     return dict(frac=fr_fixed, frac_own=fr_own, gd=gd, in_band_mJ=inb, G_pulse=g_pulse, G_mJ=g_mj, peak_px=ip,
                 fwhm_eV=fwhm_eV)
