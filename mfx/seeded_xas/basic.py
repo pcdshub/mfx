@@ -406,13 +406,13 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     if half is None:
         known = 'seed_offset_eV' in (getattr(x, 'session_values', None) or {})
         if not known and centre is None:
-            print("overlap: no seed offset measured this shift: wide scan +-10 eV in 1 eV first, then +-5 eV in 0.5 eV")
-            w = overlap(x, half=10.0, step=1.0, read_s=read_s, settle=settle, centre=None, set_peak=True,
+            print("overlap: no seed offset measured this shift: wide scan +-10 eV in 0.5 eV first, then +-5 eV in 0.25 eV")
+            w = overlap(x, half=10.0, step=0.5, read_s=read_s, settle=settle, centre=None, set_peak=True,
                         monitor=monitor, record=record, update_offset=False, backlash=backlash,
                         check_beam=check_beam, min_contrast=min_contrast)
             if not w or w.get('peak_set1_eV') is None:
                 return w
-            centre, check_beam = w['peak_set1_eV'], False
+            centre, check_beam, step = w['peak_set1_eV'], False, min(step, 0.25)
         half = 5.0
     d, p = x.dev, x.profile
     mon_key = monitor or x.settings.tput_mon or p.throughput_default
