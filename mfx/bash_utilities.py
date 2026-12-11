@@ -79,6 +79,8 @@ class BashUtilities:
         Open gas detector energy StripTool
     hxsss_align(debug) : None
         Open HXSSS alignment GUI
+    timetool(debug) : None
+        Open timetool camera PyDM screen (MFX:ALV:04)
     restart_terminal(confirm) : None
         Log out of the console desktop session (closes everything)
 
@@ -1636,6 +1638,63 @@ class BashUtilities:
             )
         logger.info("HXSSS alignment GUI launched")
 
+    def timetool(self, debug: bool = False):
+        """
+        Open the timetool camera PyDM screen (MFX:ALV:04).
+
+        Parameters
+        ----------
+        debug : bool, optional
+            If True, run blocking in the foreground (os.system) until
+            the screen is closed. If False (default), run in the
+            background (Popen) with output suppressed.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Launcher:
+        - /cds/home/opr/mfxopr/bin/timetool
+        - Sources pcds_conda, opens timetool.ui with BASE=MFX:ALV:04 from
+          dorlhiac's ioc-common-vimbaCam-race/vimbaCamScreens
+
+        Requirements:
+        - X11 forwarding (ssh -Y/-X) for the PyDM GUI to display
+
+        Examples
+        --------
+        >>> bs = BashUtilities()
+        >>> bs.timetool()
+
+        See Also
+        --------
+        timetool : Time tool drift correction module (mfx.timetool)
+        """
+        logger.info("Opening timetool screen")
+
+        # launcher does a bare 'source pcds_conda', so make sure it's on PATH
+        cmd = (
+            "PATH=$PATH:/cds/group/pcds/engineering_tools/latest-released/scripts "
+            "env -u PYTHONPATH /cds/home/opr/mfxopr/bin/timetool"
+        )
+
+        logger.warning(cmd)
+
+        if debug:
+            os.system(cmd)
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        logger.info("Timetool screen launched")
+
     def restart_terminal(self, confirm: bool = True):
         """
         Log out of the console's KDE desktop session.
@@ -2233,6 +2292,11 @@ def gas_detector_striptool(config: str = "default", debug: bool = False):
 def hxsss_align(debug: bool = False):
     """Open HXSSS alignment GUI. See BashUtilities.hxsss_align()."""
     bs.hxsss_align(debug=debug)
+
+
+def timetool(debug: bool = False):
+    """Open timetool screen. See BashUtilities.timetool()."""
+    bs.timetool(debug=debug)
 
 
 def restart_terminal(confirm: bool = True):
