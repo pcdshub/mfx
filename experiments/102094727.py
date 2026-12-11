@@ -175,7 +175,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
  XRT cal    x.xrt_calibrate(7120)  (pink: best guess, slits closed -> rock, slits open -> foil, re-centre); parts:
             x.xrt_goto_guess(E) x.xrt_rock() x.xrt_calibrate_foil()
- seeding    x.seed_quality(label='sase') once with SASE, then x.seed_quality() while ACR tunes (DCCM out; elog=True posts)
+ seeding    x.seed_quality(label='sase') once with SASE, then x.seed_quality() while ACR tunes (DCCM out; posts to the eLog, elog=False prints only)
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
             x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments (stretch goal); the code writes K (SET2) per segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
@@ -933,10 +933,10 @@ class User:
         apply=True stores the offset, the XRT reference and the pixel map for this shift."""
         return self._s3('xrt_calibrate_foil', frames=frames, disp=disp, px_center=px_center, apply=apply)
 
-    def seed_quality(self, frames=30, band_eV=1.0, label=None, ref='sase', elog=False):
+    def seed_quality(self, frames=30, band_eV=1.0, label=None, ref='sase', elog=True):
         """Live seeding quality, DCCM OUT: fraction of the XRT pink spectrum in a 1 eV band at the peak, in-band
         energy per pulse, G_pulse / G_mJ vs the 'sase' reference (x.seed_quality(label='sase') with SASE; else
-        12/6). ~3 s; repeat while ACR tunes. elog=True also posts the line to the eLog (default: print only)."""
+        12/6). ~3 s; repeat while ACR tunes. Posts the line to the eLog (elog=False: print only)."""
         return self._s3('seed_quality', frames=frames, band_eV=band_eV, label=label, ref=ref, elog=elog)
 
     def seed_check(self, e_set1=None):
