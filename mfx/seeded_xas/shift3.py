@@ -392,3 +392,166 @@ def exafs(x, tfs=True, overlap=True, start_segment=0, dry=False, **grid_kw):
     x.log(f"EXAFS summary: {len(done)} segments " + ', '.join(f"{q['segment']}:run {q['run']} {q['status']}"
                                                             for q in done) + f"; {out}")
     return done
+
+
+# ---------------------------------------------------------------------------
+# XRT spectrometer initial calibration (PI procedure 12-10)
+#   1. [op] pink SASE, FEE slits closed horizontally, signal centred on the XRT camera
+#   2. x.xrt_rock(): maximise the XRT signal over the crystal angle (slitted beam)
+#   3. [op] slits open again
+#   4. x.xrt_calibrate_foil(): Fe foil out/in on the XRT -> edge pixel = 7111.2 eV -> energy at the camera centre
+#      -> crystal angle offset against the XRT GUI formula (mfx/xrt_spec.py), XRT reference and pixel map
+
+E_FE = 7111.2
+
+
+def xrt_gui_th(e_eV, offset_deg=0.0):
+    """Crystal angle the XRT GUI (mfx/xrt_spec.py get_feespec_positions) uses for e_eV: 140.08 - 21.2 E + 1.02 E^2."""
+    E = float(e_eV) / 1000.0
+    return 140.08 - 21.2 * E + 1.02 * E * E + float(offset_deg)
+
+
+def xrt_gui_energy(th_deg, offset_deg=0.0):
+    """Energy (eV) the XRT GUI associates with a crystal angle (inverse of xrt_gui_th, root near 7 keV)."""
+    c = 140.08 + float(offset_deg) - float(th_deg)
+    disc = 21.2 ** 2 - 4 * 1.02 * c
+    return 1000.0 * (21.2 - math.sqrt(disc)) / (2 * 1.02)
+
+
+def xrt_rock(x, half=0.15, step=0.01, dwell=1.0, axis='th', settle=0.3, backlash=0.02, set_peak=True):
+    """Crystal rocking scan of the XRT spectrometer for the slitted-down pink beam: the axis (crystal 'th') is
+    stepped from below over centre +-half (deg, explicit operator call: allowed with the XRT locked), a dwell s
+    CA mean of the Zyla total / gas detector at each point, peak (quadratic around the maximum), axis left at the
+    peak from below (set_peak) or put back. No DAQ run. CSV in points/, eLog line."""
+    import numpy as np
+    p = x.profile
+    h = x.dev.xrt.hxrsss
+    m = getattr(h, axis)
+    c0 = float(m.position)
+    pos = list(np.round(np.arange(c0 - half, c0 + half + 1e-9, step), 5))
+    print(f"XRT rock {axis}: {pos[0]:.4f} -> {pos[-1]:.4f} deg in {step:g} ({len(pos)} points, {dwell:g} s), "
+          f"signal {p.xrt_total_pv} / GD. Check: FEE slits closed horizontally, line on the camera, not saturated")
+    rows = []
+    try:
+        m.move(pos[0] - backlash, wait=True, timeout=60)
+        for q in pos:
+            m.move(float(q), wait=True, timeout=60)
+            time.sleep(settle)
+            rd = x.dev.read_mean(p.xrt_total_pv, p.gas_detector_pv, dwell) or {}
+            v = _f(rd.get('ratio')) if rd.get('ok', True) else float('nan')
+            rows.append((float(q), v, _f(rd.get('signal')), _f(rd.get('norm'))))
+    except KeyboardInterrupt:
+        print("xrt_rock: stopped (Ctrl-C)")
+    vals = [r[1] for r in rows]
+    top = np.nanmax(vals) if rows and np.isfinite(vals).any() else float('nan')
+    for q, v, s, g in rows:
+        bar = '#' * int(40 * v / top) if (v == v and top > 0 and v > 0) else ''
+        print(f"  {axis} {q:9.4f}  {v:11.4g}  {bar}")
+    peak, fw, edge, how = basic._peak_fit([r[0] for r in rows], vals) if len(rows) >= 3 else (None, None, False, '')
+    if edge:
+        print("NOTE maximum at the scan edge: rerun (centre moves to it) or widen half=")
+    tgt = peak if (peak is not None and set_peak and not edge) else c0
+    m.move(tgt - backlash, wait=True, timeout=60)
+    m.move(tgt, wait=True, timeout=60)
+    out = x.shift_dir / 'points' / f"xrt_rock_{_stamp()}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow([axis, 'total_over_gd', 'total', 'gd_mJ'])
+        w.writerows(rows)
+    msg = (f"XRT rock {axis}: peak {peak if peak is None else round(peak, 4)} deg ({how}; FWHM "
+           f"{fw if fw is None else round(fw, 4)} deg){' at the scan EDGE' if edge else ''}; {axis} now "
+           f"{float(m.position):.4f} (start {c0:.4f}); points {out}")
+    x.log(msg)
+    return dict(peak=peak, fwhm=fw, edge=edge, rows=rows, csv=str(out))
+
+
+def _edge_px(prof_out, prof_in, frac=0.2, smooth=9):
+    """Fe edge pixel from foil OUT / IN projections: mu = -ln(in/out) where out > frac*max, smoothed; the edge is
+    the maximum of dmu/dpx (energy rises with pixel), refined by a parabola. Returns (px, jump, mu, ok_mask)."""
+    import numpy as np
+    o, i = np.asarray(prof_out, float), np.asarray(prof_in, float)
+    ok = (o > frac * np.nanmax(o)) & (i > 0)
+    mu = np.full(len(o), np.nan)
+    mu[ok] = -np.log(i[ok] / o[ok])
+    k = np.ones(smooth) / smooth
+    ms = np.convolve(np.nan_to_num(mu, nan=np.nanmedian(mu[ok]) if ok.any() else 0.0), k, 'same')
+    ms[~ok] = np.nan
+    g = np.gradient(ms)
+    g[~ok] = np.nan
+    j = int(np.nanargmax(g))
+    px = float(j)
+    if 0 < j < len(g) - 1 and np.isfinite(g[j - 1:j + 2]).all():
+        a, b, c = g[j - 1], g[j], g[j + 1]
+        den = a - 2 * b + c
+        if den < 0:
+            px = j + 0.5 * (a - c) / den
+    w = 3 * smooth
+    lo = ms[max(0, j - 3 * w):max(1, j - w)]
+    hi = ms[j + w:j + 3 * w]
+    jump = float(np.nanmedian(hi) - np.nanmedian(lo)) if (np.isfinite(lo).any() and np.isfinite(hi).any()) else float('nan')
+    return px, jump, mu, ok
+
+
+def xrt_calibrate_foil(x, frames=100, disp=None, px_center=None, apply=True, min_jump=0.2):
+    """Pink SASE through the XRT, slits open, XRT crystal as left by x.xrt_rock(). Zyla projection (mean of
+    `frames` frames) with the XRT Fe foil OUT, then IN, foil back OUT. Edge pixel (max dmu/dpx) = 7111.2 eV.
+    Energy at the camera centre E_c = 7111.2 + disp (px_center - px_edge) (disp: profile xrt_map_disp,
+    0.05793 eV/px). Crystal angle offset = th now - GUI th(E_c) (GUI formula of mfx/xrt_spec.py); also the GUI
+    energy error. apply=True stores xrt_crystal_offset_deg, the XRT reference (E_c at the present axes) and the
+    pixel map (7111.2 eV at the edge px), all for this shift only. Check: SASE spectrum must straddle 7111.2
+    (x.goto(7112) with the DCCM out); Zyla not saturated."""
+    import numpy as np
+    p = x.profile
+    if x.dev.dccm_state() == 'IN':
+        print("xrt_calibrate_foil: the DCCM is IN; this is the pink-beam calibration (DCCM OUT). With the DCCM in "
+              "use x.xrt_foil_scan().")
+        return None
+    disp = float(p.xrt_map_disp if disp is None else disp)
+    z = x.dev.zyla
+    prof = {}
+    try:
+        for state, pos in (('out', p.xrt_foil_out_position), ('in', p.xrt_fe_foil_position)):
+            basic._xrt_filter(x, pos)
+            time.sleep(1.0)
+            prof[state] = np.asarray(z.profile(int(frames)), float)
+            mx = _f(x.dev.get(p.xrt_max_pv)) if p.xrt_max_pv else float('nan')
+            print(f"  foil {state.upper()}: {frames} frames, line sum {np.nansum(prof[state]):.3g}, Zyla max {mx:.0f}"
+                  + ("  SATURATED: lower the Zyla exposure (or pink attenuation) and rerun" if mx == mx and mx >= 0.98 * p.xrt_full_scale_adu else ''))
+    finally:
+        try:
+            basic._xrt_filter(x, p.xrt_foil_out_position)
+        except Exception as ex:
+            print(f"WARNING XRT foil not taken out ({ex!r}): move {p.xrt_filter_motor} to {p.xrt_foil_out_position}")
+    px, jump, mu, ok = _edge_px(prof['out'], prof['in'])
+    npx = len(prof['out'])
+    pc = float(npx / 2.0 if px_center is None else px_center)
+    e_c = E_FE + disp * (pc - px)
+    h = x.dev.xrt.hxrsss
+    th, tth, camy = float(h.th.position), float(h.tth.position), float(h.camy.position)
+    off = th - xrt_gui_th(e_c)
+    e_gui = xrt_gui_energy(th)
+    probs = []
+    if not (jump >= min_jump):
+        probs.append(f"edge jump {jump:.2f} < {min_jump}: is the foil in the beam, does the SASE cover 7111 eV?")
+    okx = np.where(ok)[0]
+    if len(okx) and not (okx[0] + 20 < px < okx[-1] - 20):
+        probs.append(f"edge px {px:.1f} at the edge of the illuminated region {okx[0]}-{okx[-1]}: move SET1 so the "
+                     f"SASE straddles 7111 eV")
+    out = x.shift_dir / 'points' / f"xrt_calibrate_foil_{_stamp()}.npz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(out, out=prof['out'], inn=prof['in'], mu=mu, edge_px=px, disp=disp, th=th, tth=tth, camy=camy)
+    txt = (f"XRT Fe-foil calibration (pink): edge px {px:.1f} = {E_FE} eV (jump {jump:.2f}); camera centre px "
+           f"{pc:.0f} = {e_c:.2f} eV (disp {disp:.5f} eV/px); crystal th {th:.4f} deg; GUI th for {e_c:.2f} eV "
+           f"{xrt_gui_th(e_c):.4f} -> crystal angle offset {off:+.3f} deg (12/4 -1.88, 12/6 -1.84); the GUI with no "
+           f"offset would call this angle {e_gui:.1f} eV (the offset is worth {e_gui - e_c:+.1f} eV); profiles {out}")
+    if probs:
+        txt += '; NOT applied: ' + '; '.join(probs)
+    print(txt)
+    if apply and not probs:
+        x.profile_set(xrt_crystal_offset_deg=round(off, 4))
+        basic.xrt_set_reference(x, e_c, reason=f'Fe foil edge px {px:.1f} (xrt_calibrate_foil)')
+        basic.xrt_set_map(x, E_FE, px, disp=disp, source='xrt_calibrate_foil (pink, Fe edge)')
+    x.log(txt)
+    return dict(edge_px=px, jump=jump, e_center=e_c, offset_deg=off, gui_energy=e_gui, applied=bool(apply and not probs),
+                problems=probs, file=str(out))

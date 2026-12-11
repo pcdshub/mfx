@@ -173,6 +173,7 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A/B fine grids, overlap before each scan
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
+ XRT cal    (pink, slits closed) x.xrt_rock()  then (slits open) x.xrt_calibrate_foil()  -> offset, reference, map
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
             x.exafs_plan(k_max=8) / x.exafs()  EXAFS in K segments (stretch goal); the code writes K (SET2) per segment
  XRT        x.xrt_where() x.xrt_set_reference(E) x.xrt_center(E, move=True) x.xrt_set_map(e0, px0) x.xrt_energy(px)
@@ -907,6 +908,18 @@ class User:
         set by ACR ('sase', 'seeded', 'crystal_out'); SASE is centred on the DCCM (SET1 +-10 eV), seeded re-peaked;
         one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
         return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
+
+    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True):
+        """XRT crystal rocking scan for the slitted pink beam (FEE slits closed horizontally, line centred on the
+        camera): th from below over +-half deg, Zyla total / GD each point, peak set. Explicit call: allowed with
+        the XRT locked."""
+        return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak)
+
+    def xrt_calibrate_foil(self, frames=100, disp=None, px_center=None, apply=True):
+        """Pink XRT energy calibration after x.xrt_rock and the slits open again: Zyla with the XRT Fe foil out then
+        in; edge px = 7111.2 eV -> energy at the camera centre -> crystal angle offset vs the XRT GUI formula.
+        apply=True stores the offset, the XRT reference and the pixel map for this shift."""
+        return self._s3('xrt_calibrate_foil', frames=frames, disp=disp, px_center=px_center, apply=apply)
 
     def seed_check(self, e_set1=None):
         """Read-only: seed crystal pitch/X/Y/yaw and chicane vs the 12-06 values and the pitch-vs-SET1 fit; whether
