@@ -587,8 +587,9 @@ def xrt_goto_guess(x, e_eV=7120.0, offset_deg=None, backlash=0.05, move=True):
 def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.0, frames=100, set1_foil=7115.0):
     """Whole XRT initial calibration at e_eV (pink SASE, DCCM OUT), from a best guess of where e_eV is:
       1. XRT to the GUI position for e_eV with the last offset (x.xrt_goto_guess)
-      2. [op] FEE slits closed horizontally, line centred on the camera -> x.xrt_rock() (crystal maximised)
-      3. [op] slits open; SET1 to set1_foil so the SASE covers the Fe edge -> x.xrt_calibrate_foil()
+      2. [op] SL1L0 horizontal gap 25 um (nominal '0'), line centred on the camera -> x.xrt_rock() (crystal
+         maximised on the slit-down beam)
+      3. [op] SL1L0 open; SET1 to set1_foil so the SASE covers the Fe edge -> x.xrt_calibrate_foil()
          (edge px = 7111.2 eV -> energy at the camera centre -> crystal angle offset)
       4. if the camera centre is more than recentre_tol_eV from e_eV: XRT to the GUI position for e_eV with the
          MEASURED offset, and the foil again at that position (map and reference re-anchored), so the camera
@@ -602,16 +603,16 @@ def xrt_calibrate(x, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=1.
     basic.goto(x, e_eV)
     xrt_goto_guess(x, e_eV, offset_deg)
     if rock:
-        if _ask(x, "[op] Close the FEE slits horizontally (~0.1-0.2 mm) and centre the line on the XRT camera. "
-                   "Enter to rock the crystal, 'skip' to skip, 'stop' to end: ") == 'stop':
+        if _ask(x, "[op] SL1L0 (FEE slits) horizontal gap to 25 um (nominal gap reading '0'); centre the line on the "
+                   "XRT camera. Enter to rock the crystal, 'skip' to skip, 'stop' to end: ") == 'stop':
             return None
         else:
             r = xrt_rock(x)
             if r and r.get('edge'):
                 r = xrt_rock(x)
             xrt_rock(x, half=0.03, step=0.002)
-    if _ask(x, f"[op] Open the FEE slits again. Enter to go to SET1 {set1_foil:.1f} and take the Fe foil "
-               f"out/in, 'stop' to end: ") == 'stop':
+    if _ask(x, f"[op] Open SL1L0 again for the foil (full SASE spectrum). Enter to go to SET1 {set1_foil:.1f} and "
+               f"take the Fe foil out/in, 'stop' to end: ") == 'stop':
         return None
     basic.goto(x, set1_foil)
     cal = xrt_calibrate_foil(x, frames=frames)
