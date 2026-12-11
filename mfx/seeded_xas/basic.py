@@ -732,6 +732,23 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
                              t0=t0, t1=time.time()))
     except KeyboardInterrupt:
         print("ABORTED (Ctrl-C)")
+    except BaseException as ex:
+        # 12-11: a failed AMI read stopped two scans at their first point and left the pitch 1 deg low each time.
+        # Any error: end the run, put the motor back to its start (from below), then raise.
+        print(f"rowland_scan: stopped by {type(ex).__name__}: {ex}; moving {mpv} back to the start {p0:.3f}")
+        if daq is not None:
+            try:
+                daq.end()
+            except Exception as ex2:
+                print(f"WARNING DAQ end: {ex2!r}; end the run from the DAQ GUI")
+            daq = None
+        try:
+            m.mv(p0 - backlash, wait=True)
+            m.mv(p0, wait=True)
+            print(f"rowland_scan: {mpv} back at {float(m.position):.3f}")
+        except BaseException as ex3:
+            print(f"\033[1;31mrowland_scan: COULD NOT move {mpv} back to {p0:.3f} ({ex3!r}): do it by hand\033[0m")
+        raise
     finally:
         if daq is not None:
             try:
