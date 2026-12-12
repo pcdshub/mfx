@@ -34,9 +34,10 @@ SHIFTS = {
 # against the pink-foil Fe edge (7111.2 eV); used whenever x.set_dccm_offset has not set one this shift
 DEFAULTS = {'dccm_offset': dict(value=0.30, sigma=0.20, run=7, method='XRT notch runs 2-6 + pink Fe foil run 7',
                                 reason='12-12 XRT calibration (edge 7111.2 eV at px 960.2)', default=True)}
-# pink SASE centre - SET1 on the 12-12 XRT map: runs 8-27 (SET1 7119.99) 7122.3-7125.0 eV, median 7123.1 -> +3
-# (06:36 run 1: +8.5). Not the morning's '7110 eV real at SET1 7120'. Re-check on the XRT after an ACR change.
-PINK_SASE_MINUS_SET1_EV = 3.0
+# pink SASE centre - SET1: 15:39 sase_scan run 54 (DCCM over the SASE) 7131.56 eV at SET1 7129.00 -> +2.56; the pink
+# runs 8-27 on the run-55 XRT map give +1.7 (06:36 run 1: +7). Not the morning's '7110 eV real at SET1 7120'.
+# Re-check after an ACR change (x.sase_scan with the DCCM in, or the XRT in pink).
+PINK_SASE_MINUS_SET1_EV = 2.5
 PROFILE = MFX_PROFILE.with_changes(
     experiment=EXP, elog_tag='sase_xas',
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
@@ -44,10 +45,10 @@ PROFILE = MFX_PROFILE.with_changes(
     tfs_lenses_xanes=(2, 4, 6),
     rowland_scan_cols=(80, 150),       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
     pink_sase_minus_set1_eV=PINK_SASE_MINUS_SET1_EV,
-    # XRT map of 12-12 (results/lbgee/xrtcal): notch runs 2-6 (DCCM 7110-7130, 0.05800 eV/px, rms 0.3 px) + pink
-    # Fe foil run 7 (edge at px 960.2 = 7111.2 eV), at th 38.8843 / tth 79.7786; the crystal moved to th 39.0263 at
-    # about 08:30 with tth unchanged: valid to about 1 eV (the map follows tth)
-    xrt_map_e0=7111.2, xrt_map_px0=960.2, xrt_map_disp=0.05800, xrt_map_th=38.8843, xrt_map_tth=79.7786,
+    # XRT map at the present XRT position (th 39.0263, tth 79.7786): run 55 (DCCM in, 51 energies 7085-7160 eV) mono
+    # line against the DCCM energy (PLC + 0.30, the 12-12 notch runs 2-6 + pink Fe foil run 7 calibration): px 983.5 at
+    # 7111.2 eV, 0.05817 eV/px. The morning map (th 38.8843: px 960.2, 0.05800) sits 23.7 px = 1.37 eV lower.
+    xrt_map_e0=7111.2, xrt_map_px0=983.5, xrt_map_disp=0.05817, xrt_map_th=39.0263, xrt_map_tth=79.7786,
     # no seeding here: the 12-06 XRT lock (ACR seeding tuning) does not apply. The XRT moves only when a scan is
     # given track='th' / 'all' (off by default); every tracked point logs th, tth, camy (the map moves with them)
     xrt_locked=False)
