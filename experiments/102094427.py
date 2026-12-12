@@ -448,6 +448,12 @@ class User:
         return self._run('stochastic', sase_dccm.stochastic, e_lo=e_lo, e_hi=e_hi, step=step, dwell=dwell, runs=runs,
                          minutes=minutes, order=order, **kw)
 
+    def stochastic_fixed(self, seconds=480.0, runs=1, e=None, label='', **kw):
+        """Basic stochastic XANES, DCCM OUT, nothing moves: runs of `seconds` (<= 8.5 min) at the present SET1, or at
+        the SET1 for a SASE centre e (true eV) first."""
+        return self._run('stochastic_fixed', sase_dccm.stochastic_fixed, seconds=seconds, runs=runs, e=e, label=label,
+                         **kw)
+
     def static(self, seconds=60.0, label='', n=1, record=True):
         """n recorded runs of `seconds` with nothing moving (blanks, references, waits while ACR tunes); < 8.5 min."""
         return self._run('static', shift3.static, seconds=seconds, label=label, n=n, record=record)
@@ -510,7 +516,7 @@ class User:
 
 
 _METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
-            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic', 'static',
-            'basic_xanes',
+            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic',
+            'stochastic_fixed', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

@@ -299,3 +299,35 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
     except BaseException as ex:
         print(f"WARNING stochastic: SET1 NOT back at {set1_0:.2f} ({ex!r}): x.goto({set1_0:.2f}) with the DCCM out")
     return out
+
+
+def stochastic_fixed(x, seconds=480.0, runs=1, e=None, label='', record=True, check_beam=True):
+    """Basic stochastic XANES, DCCM OUT, nothing moves: `runs` recorded runs of `seconds` (<= 8.5 min, Jungfrau
+    limit) at the present SET1, or after SET1 is set (from below) for a SASE centre e (true eV; SET1 = e - (SASE -
+    SET1), profile pink_sase_minus_set1_eV). The runs are x.static runs (points CSV and eLog line per run; Ctrl-C ends
+    the current run) labelled with SET1 and the SASE-centre estimate."""
+    from . import shift3
+    d, p = x.dev, x.profile
+    if float(seconds) > 8.5 * 60:
+        raise ValueError(f"seconds={seconds:g} is over the 8.5 min run limit (Jungfrau file limit); use runs=")
+    if d.dccm_state() != 'OUT':
+        print("stochastic_fixed: the DCCM is not OUT; stochastic XANES runs on the pink beam (x.dccm_out() first)")
+        return None
+    vr = VernierRequest(d, d.clock)
+    off = getattr(p, 'pink_sase_minus_set1_eV', None)
+    if e is not None:
+        _, s1s, off = stochastic_set1(x, e, e, 1.0)
+        lo, hi = float(p.acr_list_request[0]), float(p.acr_list_request[1])
+        if not lo <= s1s[0] <= hi:
+            raise ValueError(f"stochastic_fixed: SET1 {s1s[0]:.1f} outside the ACR request range {lo:g}..{hi:g} eV")
+        vr.write(s1s[0] - 1.0, settle_s=0.0)
+        vr.write(s1s[0], settle_s=0.3)
+    set1 = vr.get()
+    est = (f"SASE ~{set1 + float(off):.0f} eV" if (off is not None and math.isfinite(set1))
+           else "SASE - SET1 not known")
+    if check_beam and not beam_check(x, 'stochastic_fixed'):
+        print("stochastic_fixed: not started (beam check)")
+        return None
+    lab = f"stochastic fixed, SET1 {set1:.2f} ({est}){(', ' + label) if label else ''}"
+    print(f"stochastic_fixed: {int(runs)} run(s) of {float(seconds):g} s, nothing moves; {lab}")
+    return shift3.static(x, seconds=seconds, label=lab, n=runs, record=record)
