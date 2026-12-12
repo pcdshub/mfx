@@ -35,7 +35,8 @@ PROFILE = MFX_PROFILE.with_changes(
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
     tfs_track=TRACK_750_246,           # 750 + TFS 02,04,06 (RSWCF); anchor this shift: x.tfs_anchor(E_real, z)
     tfs_lenses_xanes=(2, 4, 6),
-    rowland_scan_cols=(80, 150))       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
+    rowland_scan_cols=(80, 150),       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
+    pink_sase_minus_set1_eV=-10.0)     # pink: SASE centre - SET1 (12-12: SET1 7120 gave 7110 eV real); x.stochastic
 
 
 def shift_id_for(t=None):
@@ -441,6 +442,12 @@ class User:
         return self._run('seer_scan', basic.seer_scan, axis=axis, half=half, step=step, dwell=dwell, centre=centre,
                          record=record, set_peak=set_peak, **kw)
 
+    def stochastic(self, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minutes=8.0, order='triangle', **kw):
+        """Stochastic XANES, DCCM OUT: SET1 walked so the SASE centre sweeps e_lo..e_hi (true eV) in step, dwell s per
+        point (triangle: up and down), in `runs` recorded runs of <= minutes; SET1 back at the end. gain=, offset=."""
+        return self._run('stochastic', sase_dccm.stochastic, e_lo=e_lo, e_hi=e_hi, step=step, dwell=dwell, runs=runs,
+                         minutes=minutes, order=order, **kw)
+
     def static(self, seconds=60.0, label='', n=1, record=True):
         """n recorded runs of `seconds` with nothing moving (blanks, references, waits while ACR tunes); < 8.5 min."""
         return self._run('static', shift3.static, seconds=seconds, label=label, n=n, record=record)
@@ -503,6 +510,7 @@ class User:
 
 
 _METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
-            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'static', 'basic_xanes',
+            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic', 'static',
+            'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

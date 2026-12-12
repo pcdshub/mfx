@@ -1,4 +1,4 @@
-"""SASE + DCCM scans of mfx102094427 (PLAN_mfx102094427 section 5).
+"""SASE + DCCM scans of mfx102094427 (PLAN_mfx102094427 sections 5 and 8.2).
 
 x.sase_scan(): the DCCM stepped over the top of the SASE with SET1 fixed, so the SASE spectrum is seen through the
 ~1 eV DCCM band; a Gaussian fit gives the SASE centre on the DCCM energy axis, and with it the SET1 follow offset
@@ -173,3 +173,129 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
     x.log(msg)
     return dict(centre_eV=cen if ok else None, fwhm_eV=fw if ok else None, offset_eV=offset, set1_eV=set1,
                 set2_eV=set2, kact=kact, ok=ok, status=status, run=run, csv=str(out), fit=fit)
+
+
+def stochastic_set1(x, e_lo, e_hi, step, gain=1.0, offset=None):
+    """SASE-centre targets (true eV) and their SET1 values: SET1 = E - offset at the middle of the range, then
+    (E - middle) / gain; offset = SASE centre - SET1 (profile pink_sase_minus_set1_eV)."""
+    off = offset if offset is not None else getattr(x.profile, 'pink_sase_minus_set1_eV', None)
+    if off is None:
+        raise ValueError("stochastic: SASE centre - SET1 in pink is not known: pass offset= (12-12: -10) or "
+                         "x.profile_set(pink_sase_minus_set1_eV=...)")
+    n = int(round((float(e_hi) - float(e_lo)) / float(step))) + 1
+    es = [round(float(e_lo) + i * float(step), 3) for i in range(n)]
+    mid = 0.5 * (es[0] + es[-1])
+    s1 = [round(mid - float(off) + (e - mid) / float(gain), 3) for e in es]
+    return es, s1, float(off)
+
+
+def _pattern(n, order, k):
+    """Index of the k-th point: 'triangle' 0..n-1..1 repeated, 'up' 0..n-1 repeated."""
+    if n == 1:
+        return 0
+    if order == 'up':
+        return k % n
+    period = 2 * (n - 1)
+    j = k % period
+    return j if j < n else period - j
+
+
+def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minutes=8.0, order='triangle',
+               gain=1.0, offset=None, label='', record=True, check_beam=True, monitor=None):
+    """Stochastic XANES (DCCM OUT, pink SASE): SET1 walked through the XANES range so the SASE spectra (15-25 eV wide,
+    each shot recorded by the XRT) sample it evenly. SASE-centre targets e_lo..e_hi in step (true eV) -> SET1
+    (stochastic_set1: offset = SASE - SET1, profile pink_sase_minus_set1_eV; gain = SASE eV per SET1 eV), visited in
+    a triangle (order='triangle', up and down) or 'up' pattern, dwell s each, inside `runs` recorded DAQ runs of at
+    most `minutes` each (< 8.5 min, Jungfrau file limit); the pattern carries on across runs. Per point: host-time
+    window, SET1 target and readback, a CA mean of (monitor - pedestal) and GD over the dwell (points CSV per run,
+    one eLog line per run). SET1 inside the ACR request range (profile acr_list_request). Ctrl-C or an error: the
+    run is ended and SET1 goes back to its start. The attenuator is never written: the pink fluence is the
+    operator's (PLAN 8.2: <= 5 % Fe excitation per pulse)."""
+    d, p = x.dev, x.profile
+    minutes = float(minutes)
+    if minutes * 60 > 8.5 * 60:
+        raise ValueError(f"minutes={minutes:g} is over the 8.5 min run limit (Jungfrau file limit); use runs=")
+    if order not in ('triangle', 'up'):
+        raise ValueError("order: 'triangle' or 'up'")
+    if d.dccm_state() != 'OUT':
+        print("stochastic: the DCCM is not OUT; stochastic XANES runs on the pink beam (x.dccm_out() first)")
+        return None
+    es, s1s, off = stochastic_set1(x, e_lo, e_hi, step, gain=gain, offset=offset)
+    lo, hi = float(p.acr_list_request[0]), float(p.acr_list_request[1])
+    bad = [v for v in s1s if not lo <= v <= hi]
+    if bad:
+        raise ValueError(f"stochastic: SET1 {min(s1s):.1f}..{max(s1s):.1f} leaves the ACR request range "
+                         f"{lo:g}..{hi:g} eV")
+    vr = VernierRequest(d, d.clock)
+    set1_0 = vr.get()
+    if not math.isfinite(set1_0):
+        print("stochastic: SET1 not readable")
+        return None
+    mon_key = monitor or getattr(x.settings, 'tput_mon', None) or p.throughput_default
+    mon = p.throughput_monitors[mon_key]
+    ped = float(p.dg1_pedestal) if mon_key == 'DG1' else 0.0
+    per_run = max(1, int(minutes * 60 // (float(dwell) + 0.5)))
+    cyc = 2 * (len(es) - 1) if order == 'triangle' and len(es) > 1 else len(es)
+    print(f"stochastic{(' [' + label + ']') if label else ''}: SASE centres {es[0]:.0f}..{es[-1]:.0f} eV in {step:g} "
+          f"({len(es)} points; SET1 {s1s[0]:.1f}..{s1s[-1]:.1f}, SASE - SET1 {off:+.1f} eV, gain {gain:g}), {order}, "
+          f"{dwell:g} s each: {per_run} points = {per_run / cyc:.1f} sweeps per run, {int(runs)} run(s) of "
+          f"<= {minutes:g} min; SET1 now {set1_0:.2f}")
+    if check_beam and not beam_check(x, 'stochastic'):
+        print("stochastic: not started (beam check)")
+        return None
+    out, k, stop = [], 0, False
+    for rr in range(int(runs)):
+        rows, run, status = [], None, 'failed'
+        daq = DaqRun(d, d.clock, printer=print) if record else None
+        t_run0 = time.time()
+        try:
+            if daq is not None:
+                run = daq.begin(True)
+            print(f"stochastic run {rr + 1}/{int(runs)}: DAQ run {run}")
+            while len(rows) < per_run and time.time() - t_run0 + float(dwell) <= minutes * 60:
+                i = _pattern(len(es), order, k)
+                w = vr.write(s1s[i], settle_s=0.0)
+                t0 = time.time()
+                rd = d.read_mean(mon, p.gas_detector_pv, float(dwell)) or {}
+                sig, gd = _f(rd.get('signal')), _f(rd.get('norm'))
+                rows.append(dict(point=len(rows), k=k, sase_target_eV=es[i], set1_sp=s1s[i], set1_rbv=_f(w.get('readback')),
+                                 signal=sig, gd_mJ=gd, value=(sig - ped) / gd if (sig == sig and gd == gd and gd > 0) else float('nan'),
+                                 n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time()))
+                print(f"  {len(rows):3d}/{per_run}  SASE {es[i]:7.1f}  SET1 {s1s[i]:8.2f}", end='\r', flush=True)
+                k += 1
+            print()
+            status = 'complete'
+        except KeyboardInterrupt:
+            status, stop = 'stopped (Ctrl-C)', True
+        except Exception as ex:
+            status, stop = f"failed: {type(ex).__name__}: {ex}", True
+        finally:
+            if daq is not None:
+                try:
+                    daq.end()
+                except BaseException as ex:
+                    print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
+        name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
+        f = x.shift_dir / 'points' / f"stochastic_{name}.csv"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, 'w', newline='') as fh:
+            wr = csv.DictWriter(fh, fieldnames=['point', 'k', 'sase_target_eV', 'set1_sp', 'set1_rbv', 'signal', 'gd_mJ',
+                                                'value', 'n_signal', 't_dwell_start', 't_dwell_end'])
+            wr.writeheader()
+            wr.writerows(rows)
+        cover = sorted({r['sase_target_eV'] for r in rows})
+        msg = (f"stochastic {name}{(' [' + label + ']') if label else ''}: {status}; {len(rows)} points in "
+               f"{time.time() - t_run0:.0f} s, SASE targets {cover[0] if cover else float('nan'):.0f}..{cover[-1] if cover else float('nan'):.0f} eV "
+               f"({len(cover)} of {len(es)}) by SET1 {min(s1s):.1f}..{max(s1s):.1f} (SASE - SET1 {off:+.1f}, gain {gain:g}, "
+               f"{order}, {dwell:g} s); DCCM OUT; ({mon_key} - {ped:g}) / GD per point in {f}")
+        x.log(msg)
+        out.append(dict(run=run, status=status, csv=str(f), points=len(rows)))
+        if stop:
+            break
+    try:
+        vr.write(set1_0 - 1.0, settle_s=0.0)
+        vr.write(set1_0, settle_s=0.3)
+        print(f"stochastic: SET1 back at {set1_0:.2f}")
+    except BaseException as ex:
+        print(f"WARNING stochastic: SET1 NOT back at {set1_0:.2f} ({ex!r}): x.goto({set1_0:.2f}) with the DCCM out")
+    return out

@@ -79,6 +79,9 @@ class Requests:
                                             'MFX:USER:MCC:EPHOT:REF2')
     # (lo, hi, step, K max), requested eV; ACR confirms at shift start
     acr_list_request: Tuple[float, float, float, float] = (7040.0, 7200.0, 0.5, 7200.0)
+    # pink (DCCM out): SASE centre (true eV) - SET1, for x.stochastic; None = not known (12-12: SET1 7120 gave 7110
+    # eV real, -10)
+    pink_sase_minus_set1_eV: Optional[float] = None
     k_ack_s: float = 20.0                                 # request_k K_START_S
     k_alert_s: float = 60.0                               # 7.8 watchdog
     k_same_eV: float = 0.05                               # request_k K_SAME_EV
