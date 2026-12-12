@@ -30,13 +30,24 @@ SHIFTS = {
     '20261212D': ('2026-12-12 06:00', '2026-12-13 00:00'),     # 18 h
     '20261215N': ('2026-12-15 18:00', '2026-12-16 06:00'),
 }
+# 12-12 XRT calibration (results/lbgee/xrtcal/xrt_cal.py): DCCM offset true - PLC from the notch line pixels
+# against the pink-foil Fe edge (7111.2 eV); used whenever x.set_dccm_offset has not set one this shift
+DEFAULTS = {'dccm_offset': dict(value=0.30, sigma=0.20, run=7, method='XRT notch runs 2-6 + pink Fe foil run 7',
+                                reason='12-12 XRT calibration (edge 7111.2 eV at px 960.2)', default=True)}
+# pink SASE centre - SET1 on the 12-12 XRT map: runs 8-27 (SET1 7119.99) 7122.3-7125.0 eV, median 7123.1 -> +3
+# (06:36 run 1: +8.5). Not the morning's '7110 eV real at SET1 7120'. Re-check on the XRT after an ACR change.
+PINK_SASE_MINUS_SET1_EV = 3.0
 PROFILE = MFX_PROFILE.with_changes(
     experiment=EXP, elog_tag='sase_xas',
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
     tfs_track=TRACK_750_246,           # 750 + TFS 02,04,06 (RSWCF); anchor this shift: x.tfs_anchor(E_real, z)
     tfs_lenses_xanes=(2, 4, 6),
     rowland_scan_cols=(80, 150),       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
-    pink_sase_minus_set1_eV=-10.0)     # pink: SASE centre - SET1 (12-12: SET1 7120 gave 7110 eV real); x.stochastic
+    pink_sase_minus_set1_eV=PINK_SASE_MINUS_SET1_EV,
+    # XRT map of 12-12 (results/lbgee/xrtcal): notch runs 2-6 (DCCM 7110-7130, 0.05800 eV/px, rms 0.3 px) + pink
+    # Fe foil run 7 (edge at px 960.2 = 7111.2 eV), at th 38.8843 / tth 79.7786; the crystal moved to th 39.0263 at
+    # about 08:30 with tth unchanged: valid to about 1 eV (the map follows tth)
+    xrt_map_e0=7111.2, xrt_map_px0=960.2, xrt_map_disp=0.05800, xrt_map_th=38.8843, xrt_map_tth=79.7786)
 
 
 def shift_id_for(t=None):
@@ -103,7 +114,9 @@ class _Accepted:
 
     def accepted(self, name):
         v = self._u.session_values.get('_' + name)
-        return v if isinstance(v, dict) and 'value' in v else None
+        if isinstance(v, dict) and 'value' in v:
+            return v
+        return dict(DEFAULTS[name]) if name in DEFAULTS else None
 
 
 class User:

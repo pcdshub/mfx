@@ -1031,6 +1031,24 @@ def _xrt_axes(x):
     return h, dict(th=float(h.th.position), tth=float(h.tth.position), camy=float(h.camy.position))
 
 
+XRT_TH_PX_PER_DEG = 125.0     # line shift per degree of crystal th at fixed camera tth (12-11); the map follows tth
+
+
+def _xrt_map_moved(p, pos):
+    """'' if the XRT sits where the map was measured; else the warning: a camera (tth) move invalidates the map, a
+    crystal (th) move only shifts the line by about XRT_TH_PX_PER_DEG px/deg (12-12: map at th 38.8843, used at
+    39.0263, about 18 px = 1 eV)."""
+    dtth = abs(pos['tth'] - p.xrt_map_tth)
+    dth = abs(pos['th'] - p.xrt_map_th)
+    if dtth >= 0.002:
+        return f"  !! CAMERA tth MOVED {dtth:.4f} deg since the map: map invalid"
+    if dth >= 0.002:
+        sh = dth * XRT_TH_PX_PER_DEG
+        return (f"  !! crystal th moved {dth:.4f} deg since the map (camera tth unchanged): energies uncertain by about "
+                f"{sh:.0f} px = {sh * p.xrt_map_disp:.1f} eV; check with a DCCM-in line")
+    return ''
+
+
 def xrt_where(x, quiet=False):
     """Present XRT axes; with a reference, the centre energy they correspond to; with a map, the map check."""
     import numpy as np
@@ -1051,10 +1069,8 @@ def xrt_where(x, quiet=False):
     else:
         lines.append("no reference: x.xrt_set_reference(E) after centring by hand")
     if p.xrt_map_px0 is not None:
-        moved = max(abs(pos['th'] - p.xrt_map_th), abs(pos['tth'] - p.xrt_map_tth))
         lines.append(f"map E = {p.xrt_map_e0:.2f} + {p.xrt_map_disp:.5f} (px - {p.xrt_map_px0:.1f}) eV, measured at th "
-                     f"{p.xrt_map_th:.4f} tth {p.xrt_map_tth:.4f}" + ('' if moved < 0.002 else
-                                                                 f"  !! ARM MOVED {moved:.4f} deg since: map invalid"))
+                     f"{p.xrt_map_th:.4f} tth {p.xrt_map_tth:.4f}" + _xrt_map_moved(p, pos))
     if not quiet:
         print('\n'.join(lines))
     return dict(pos=pos, centre_eV=e_c, lines=lines)
@@ -1119,10 +1135,10 @@ def xrt_energy(x, px):
     if p.xrt_map_px0 is None:
         raise ValueError("no XRT map: x.xrt_set_map(e0, px0) at this position (Fe edge pixel = 7111.2 eV)")
     _, pos = _xrt_axes(x)
-    moved = max(abs(pos['th'] - p.xrt_map_th), abs(pos['tth'] - p.xrt_map_tth))
     e = p.xrt_map_e0 + p.xrt_map_disp * (np.asarray(px, float) - p.xrt_map_px0)
-    if moved >= 0.002:
-        print(f"WARNING XRT moved {moved:.4f} deg since the map was measured: energies below are NOT valid")
+    warn = _xrt_map_moved(p, pos)
+    if warn:
+        print(f"WARNING{warn}")
     for a, b in zip(np.atleast_1d(px), np.atleast_1d(e)):
         print(f"  px {float(a):7.1f} -> {float(b):.2f} eV")
     return e
