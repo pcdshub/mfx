@@ -314,6 +314,19 @@ class Detection:
     # x.rowland_scan refuses a TILT scan or final pitch outside this (deg; 12-11 runs 101-105 ran at 6.11 deg).
     # Optima: 12-4 8.10 (set by hand), 12-6 IP foil 8.110, 12-11 jet 8.191-8.201
     rowland_pitch_window: Optional[Tuple[float, float]] = (7.6, 8.8)
+    # rowland_scan / seer_scan without AMI (cols set): raw-frame rows x cols of the line (AMI image x = column),
+    # summed >= 2 keV / (DG1 - 20) from the recorded run on S3DF after the scan. None = the AMI export.
+    # mfx102094427 12-12: Rowland line at cols 80-150 (run 18: peak col 125, rows ~590-625; rows stay open, the
+    # line moves along the rows with the pitch).
+    rowland_scan_cols: Optional[Tuple[int, int]] = None
+    rowland_scan_rows: Tuple[int, int] = (0, 704)
+    seer_scan_cols: Optional[Tuple[int, int]] = None
+    seer_scan_rows: Tuple[int, int] = (0, 704)
+    # that analysis: ssh <s3df_user>@psana.sdf (None: asked at the scan), psana2 env, script, time limit
+    s3df_user: Optional[str] = None
+    s3df_psana_env: str = '/sdf/group/lcls/ds/ana/sw/conda2/manage/bin/psconda.sh'
+    rowland_offline_script: str = '/sdf/home/l/lbgee/seeded_2026/mfx102094727_files/offline/rowland_scan_offline.py'
+    remote_timeout_s: float = 900.0
     seer: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'Ge(620)', 'radius_mm': 250, 'd_A': 0.8946, 'bragg_deg_7122': 76.6})
     seer_detector: Dict[str, Any] = field(default_factory=lambda: {

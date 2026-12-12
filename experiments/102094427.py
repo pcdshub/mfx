@@ -34,7 +34,8 @@ PROFILE = MFX_PROFILE.with_changes(
     experiment=EXP, elog_tag='sase_xas',
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
     tfs_track=TRACK_750_246,           # 750 + TFS 02,04,06 (RSWCF); anchor this shift: x.tfs_anchor(E_real, z)
-    tfs_lenses_xanes=(2, 4, 6))
+    tfs_lenses_xanes=(2, 4, 6),
+    rowland_scan_cols=(80, 150))       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
 
 
 def shift_id_for(t=None):
@@ -426,9 +427,14 @@ class User:
                          record=record, apply=apply, **kw)
 
     def rowland_scan(self, half=1.0, step=0.05, dwell=1.0, centre=None, record=True, set_peak=True, **kw):
-        """Rowland C6 pitch scan on the AMI export (rowland_roi; signal='frame' for the full frame), peak set or back."""
+        """Rowland C6 pitch scan, peak set or back. Signal: epix100_0 cols 80-150 (cols=, roi_rows=) from the recorded
+        run, analysed on S3DF over ssh after the scan (user=; asked if not set); cols=None: the AMI export."""
         return self._run('rowland_scan', basic.rowland_scan, half=half, step=step, dwell=dwell, centre=centre,
                          record=record, set_peak=set_peak, **kw)
+
+    def rowland_set(self, pitch, **kw):
+        """Rowland C6 pitch to `pitch` from below (inside the pitch window), e.g. a peak analysed by hand; logged."""
+        return self._run('rowland_set', basic.rowland_set, pitch, **kw)
 
     def seer_scan(self, axis='y', half=1.0, step=0.1, dwell=2.0, centre=None, record=True, set_peak=True, **kw):
         """SEER stage alignment scan (axis 'y' / 'z' or motor=) on the AMI export seer_frame (mfx_jet_min_seer.fc)."""
@@ -497,6 +503,6 @@ class User:
 
 
 _METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
-            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'seer_scan', 'static', 'basic_xanes',
+            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

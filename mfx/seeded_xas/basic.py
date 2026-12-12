@@ -673,7 +673,8 @@ def _peak_fit(pos, val, frac=0.5):
 
 def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, motor=None, backlash=0.2,
                  signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True, check_beam=True,
-                 window='profile', min_contrast=1.5, prefix='rowland', label='rowland_scan'):
+                 window='profile', min_contrast=1.5, prefix='rowland', label='rowland_scan', cols='profile',
+                 roi_rows=None, det=None, every=1, user=None):
     """Rowland crystal pitch scan (C6 TILT by default), relative to the present position: centre +- half in step
     (approached from below, backlash first), dwell s of the AMI-exported Rowland ROI sum / DG1 at each point,
     peak by a quadratic fit over the points above half maximum, motor left at the peak (from below) or put back.
@@ -688,12 +689,28 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     points (or a maximum at the scan edge) counts (no line: the motor goes back).
     Ctrl-C or any error: the motor goes back to its start (from below), the DAQ run is ended, CSV and eLog written.
     prefix / label: AMI export names <export>:<prefix>_roi, _frame, _dg1, _row, _col and the scan name in the
-    printout, the CSV and the eLog line (x.seer_scan() uses prefix='seer')."""
+    printout, the CSV and the eLog line (x.seer_scan() uses prefix='seer').
+    cols=(c0, c1) (default: profile <prefix>_scan_cols; None = AMI): NO AMI. The scan records its DAQ run, then
+    offline/rowland_scan_offline.py analyses it on S3DF over ssh (user=, profile s3df_user, else asked; as
+    mfx/vernier.py does): det (default epix100_0; seer_scan epix100_1) raw-frame rows x cols (roi_rows=, default
+    profile <prefix>_scan_rows), pixels >= 2 keV, / (DG1 - 20), every every-th shot; then the same peak rules.
+    Without the analysis the command is printed and the motor goes back: x.rowland_set(<pitch>) sets a peak."""
     import numpy as np
     from pcdsdevices.epics_motor import EpicsMotorInterface
     d, p = x.dev, x.profile
     mpv = motor or p.rowland_motors['tilt']
     lab = 'pitch' if mpv == p.rowland_motors['tilt'] else 'pos'
+    if isinstance(cols, str) and cols == 'profile':
+        cols = getattr(p, f'{prefix}_scan_cols', None)
+    offline = cols is not None
+    if offline:
+        if not record:
+            raise ValueError(f"{label}: cols= analyses the recorded DAQ run: record=True")
+        rr_ = tuple(roi_rows or getattr(p, f'{prefix}_scan_rows', None) or (0, 704))
+        roi = (int(rr_[0]), int(rr_[1]), int(cols[0]), int(cols[1]))
+        if not (0 <= roi[0] < roi[1] and 0 <= roi[2] < roi[3]):
+            raise ValueError(f"{label}: ROI rows {roi[0]}-{roi[1]} x cols {roi[2]}-{roi[3]} is empty")
+        det = det or ('epix100_1' if prefix == 'seer' else p.rowland_det)
     # signal: 'roi' = the alignment box of mfx_rowland_align.fc (open in Y: all rows, cols 240-345; the line moves
     # along Y with the pitch) or 'frame' = the whole filtered frame. Centroid row/col read at every point.
     base = (export or getattr(p, 'ami_rowland_export', None) or '').rstrip(':')
@@ -724,7 +741,7 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         desc = ' '.join(str(d.get(mpv + s, as_string=True) or '') for s in ('.DESC', '.EGU')).strip()
     except Exception:
         desc = ''
-    live = bool(roi_pv)
+    live = bool(roi_pv) and not offline
     rdr = None
     if live:
         rdr = AmiReader(x, roi_pv)
@@ -734,10 +751,12 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
             live = False
         else:
             print(f"{label}: AMI export read by {rdr.mode.upper()}")
+    sigtxt = (f"{det} rows {roi[0]}-{roi[1]} x cols {roi[2]}-{roi[3]} (>= 2 keV) / DG1 from the recorded run, "
+              f"analysed on S3DF after the scan (no AMI)" if offline else
+              ('AMI ' + roi_pv + (' / ' + dg1_pv if dg1_pv else '') if live else 'NONE (record only; offline analysis)'))
     print(f"{label}: {mpv}{' (' + desc + ')' if desc else ''} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} "
-          f"({len(pos)} points, {dwell:g} s each), start {p0:.3f}; signal "
-          f"{'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}{' / ' + dg1_pv if live and dg1_pv else ''}")
-    if not live:
+          f"({len(pos)} points, {dwell:g} s each), start {p0:.3f}; signal {sigtxt}")
+    if not live and not offline:
         print("\033[1;31m!!! no live AMI signal: the scan records but cannot find the peak live.\n"
               f"!!! Load and apply the AMI graph that exports {roi_pv or name} (and {prefix}_dg1)\033[0m")
         ask = getattr(x, '_ask', input)
@@ -807,13 +826,30 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
                 daq.end()
             except BaseException as ex:      # a Ctrl-C here must not skip the CSV, the placement and the eLog
                 print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
+    name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
+    out = x.shift_dir / 'points' / f"{label}_{name}.csv"
+    if offline:
+        _write_scan_csv(out, rows, mpv, f"{det}:{roi[0]}-{roi[1]}x{roi[2]}-{roi[3]}")
+        res, analysed = None, False
+        if not aborted and rows and isinstance(run, int):
+            try:
+                res = remote_scan_values(x, run, out, roi, det, every=every, user=user)
+            except KeyboardInterrupt:
+                print(f"{label}: analysis stopped (Ctrl-C): {mpv} goes back to the start {p0:.3f}")
+        if res and len(res.get('value') or []) == len(rows):
+            for r, v, n, rr, cc in zip(rows, res['value'], res['n'], res['row'], res['col']):
+                r.update(value=_f(v), roi=_f(v), dg1=float('nan'), n=n, row=_f(rr), col=_f(cc))
+            live = analysed = True           # the peak rules below apply to the analysed values
+        elif res:
+            print(f"{label}: the analysis returned {len(res.get('value') or [])} points for {len(rows)}: not used")
     val = np.array([r['value'] for r in rows], float)
     top = np.nanmax(val) if np.isfinite(val).any() else float('nan')
     for r in rows:
         v = r['value']
         bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
         print(f"  {lab} {r['pos']:8.3f}   {v:11.4g}   row {r['row']:6.1f} col {r['col']:6.1f}   {bar}")
-    peak, fwhm, edge, how = _peak_fit([r['pos'] for r in rows], val) if live else (None, None, False, 'no signal')
+    peak, fwhm, edge, how = (_peak_fit([r['pos'] for r in rows], val) if live else
+                             (None, None, False, 'not analysed' if offline else 'no signal'))
     fin = val[np.isfinite(val)]
     med = float(np.median(fin)) if fin.size else float('nan')
     if not fin.size or not np.isfinite(top) or top <= 0:
@@ -828,16 +864,7 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         peak, fwhm, edge, how = None, None, False, (f"no line: max / median {contrast:.2f} < {min_contrast:g}" if med > 0
                                                     else "no line: zero background and a one-point maximum")
     outside = peak is not None and window is not None and not w0 <= peak <= w1
-    name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
-    out = x.shift_dir / 'points' / f"{label}_{name}.csv"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, 'w', newline='') as f:
-        wr = csv.writer(f)
-        wr.writerow(['point', 'pitch_sp', 'pitch_rbv', 'value', 'signal', 'dg1', 'n_signal', 'centroid_row',
-                     'centroid_col', 't_dwell_start', 't_dwell_end', 'motor', 'signal_pv'])
-        for i, r in enumerate(rows):
-            wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['row'], r['col'],
-                         r['t0'], r['t1'], mpv, roi_pv])
+    _write_scan_csv(out, rows, mpv, f"{det}:{roi[0]}-{roi[1]}x{roi[2]}-{roi[3]}" if offline else roi_pv)
     target = peak if (peak is not None and set_peak and not edge and not aborted and not outside) else p0
     try:
         m.mv(target - backlash, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
@@ -849,7 +876,7 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     if abs(left - target) > max(0.5 * step, 1e-3):
         print(f"\033[1;31m{label}: {mpv} reads {left:.3f}, not {target:.3f} (limit or stall?): check it\033[0m")
     if peak is None:
-        msg = f"{label} {name}: no live peak ({how}); motor back at {p0:.3f}"
+        msg = f"{label} {name}: no {'' if offline else 'live '}peak ({how}); motor back at {p0:.3f}"
     else:
         msg = (f"{label} {name}: peak {mpv} = {peak:.3f} ({how}; FWHM "
                f"{'%.3f' % fwhm if fwhm else '?'}){' AT THE SCAN EDGE: widen half= or move centre=' if edge else ''}"
@@ -865,7 +892,17 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
                        f"{min(q[1] for q in rc):.0f}-{max(q[1] for q in rc):.0f} over the half-max points)" if rc else '')
                     + "; set the production ROI around it")
     msg += f"; points {out}"
-    if record and isinstance(run, int):
+    if offline:
+        msg += f"; signal {det} rows {roi[0]}-{roi[1]} x cols {roi[2]}-{roi[3]} >= 2 keV / (DG1 - 20) from the run"
+        if analysed and not np.isfinite(val).any():
+            msg += " (no usable shot: beam, DG1 - 20 > 40, the detector in the run?)"
+        elif not analysed and not aborted:
+            msg += (f"; NOT analysed: on S3DF "
+                    f"{offline_cmd(x, run if isinstance(run, int) else '<run>', out, roi, det, every)}, "
+                    f"then x.rowland_set(<peak>)" + ('' if prefix == 'rowland' else ', motor=...'))
+        if not isinstance(run, int):
+            msg += "; WARNING DAQ run number not read: check the DAQ run table"
+    elif record and isinstance(run, int):
         if prefix == 'rowland':
             msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out} "
                     f"--exp {getattr(p, 'experiment', '')}")
@@ -901,6 +938,83 @@ def seer_scan(x, axis='y', half=1.0, step=0.1, dwell=2.0, centre=None, motor=Non
     return rowland_scan(x, half=half, step=step, dwell=dwell, centre=centre, motor=mpv, backlash=backlash,
                         signal=signal, export=export, record=record, set_peak=set_peak, check_beam=check_beam,
                         window=window, min_contrast=min_contrast, prefix='seer', label='seer_scan', **kw)
+
+
+def _write_scan_csv(out, rows, mpv, source):
+    """Points CSV of rowland_scan / seer_scan (the offline analysis reads t_dwell_start/end and pitch_sp)."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w', newline='') as f:
+        wr = csv.writer(f)
+        wr.writerow(['point', 'pitch_sp', 'pitch_rbv', 'value', 'signal', 'dg1', 'n_signal', 'centroid_row',
+                     'centroid_col', 't_dwell_start', 't_dwell_end', 'motor', 'signal_pv'])
+        for i, r in enumerate(rows):
+            wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['row'], r['col'],
+                         r['t0'], r['t1'], mpv, source])
+
+
+def offline_cmd(x, run, csv_path, roi, det, every=1):
+    """The S3DF shell command that analyses a recorded rowland_scan / seer_scan run for a detector ROI."""
+    p = x.profile
+    return (f"source {p.s3df_psana_env} && python {p.rowland_offline_script} {run} --points {csv_path} --roi "
+            f"{roi[0]} {roi[1]} {roi[2]} {roi[3]} --exp {p.experiment} --det {det} --every {int(every)} --json")
+
+
+def remote_scan_values(x, run, csv_path, roi, det, every=1, user=None):
+    """Run offline/rowland_scan_offline.py for a recorded scan on S3DF over ssh (<user>@psana.sdf, as mfx/vernier.py
+    does; it may ask for the password), the points CSV sent on stdin; return its RESULT dict (per point value / n /
+    row / col, peak), else None with the command to run by hand printed. user: profile s3df_user, else asked
+    (Enter: print the command only)."""
+    import json
+    import subprocess
+    from pathlib import Path
+    p = x.profile
+    cmd = offline_cmd(x, run, csv_path, roi, det, every)
+    remote = offline_cmd(x, run, '-', roi, det, every)       # the hutch file may not be visible yet on S3DF
+    user = user or getattr(p, 's3df_user', None)
+    if not user:
+        user = str(getattr(x, '_ask', input)("S3DF user for the scan analysis (ssh <user>@psana.sdf; Enter: print the "
+                                             "command instead): ")).strip()
+    if not user or user.lower() in ('yes', 'no'):
+        print(f"on S3DF: {cmd}")
+        return None
+    print(f"analysing run {run} on S3DF as {user} ({det} rows {roi[0]}-{roi[1]} x cols {roi[2]}-{roi[3]}); "
+          f"ssh may ask for the password; Ctrl-C stops it")
+    try:
+        r = subprocess.run(['ssh', f'{user}@psana.sdf', remote], input=Path(csv_path).read_text(),
+                           stdout=subprocess.PIPE, text=True, timeout=float(p.remote_timeout_s))
+    except (subprocess.TimeoutExpired, OSError) as e:
+        print(f"analysis on S3DF failed ({type(e).__name__}: {e}); on S3DF: {cmd}")
+        return None
+    lines = (r.stdout or '').splitlines()
+    for ln in lines:
+        if not ln.startswith('RESULT '):
+            print(ln)
+    res = next((ln for ln in reversed(lines) if ln.startswith('RESULT ')), None)
+    if res is None:
+        print(f"analysis on S3DF gave no result (exit {r.returncode}); on S3DF: {cmd}")
+        return None
+    return json.loads(res[len('RESULT '):])
+
+
+def rowland_set(x, pitch, motor=None, backlash=0.2, window='profile'):
+    """Rowland C6 pitch (motor= any other motor) to `pitch` from below, e.g. the peak of an analysis run by hand; the
+    pitch window applies to the C6 TILT (window=None: none). Logged."""
+    from pcdsdevices.epics_motor import EpicsMotorInterface
+    p = x.profile
+    mpv = motor or p.rowland_motors['tilt']
+    if window == 'profile':
+        window = getattr(p, 'rowland_pitch_window', None) if mpv == p.rowland_motors['tilt'] else None
+    q = float(pitch)
+    if window is not None and not float(window[0]) <= q <= float(window[1]):
+        raise ValueError(f"rowland_set: {q:.3f} outside the allowed window {window[0]:g}..{window[1]:g} of {mpv}")
+    m = EpicsMotorInterface(mpv, name='rowland_set_motor')
+    m.wait_for_connection(timeout=5.0)
+    q0 = float(m.position)
+    m.mv(q - backlash, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+    m.mv(q, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+    now = float(m.position)
+    x.log(f"rowland_set: {mpv} {q0:.3f} -> {now:.3f} (asked {q:.3f}, from below)")
+    return now
 
 
 # ---------------------------------------------------------------------------
