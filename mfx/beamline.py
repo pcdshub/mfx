@@ -384,3 +384,8 @@ with safe_load('Make Aliases'):
     lens_v=las.lens_v
     lens_h=las.lens_h
     lens_f=las.lens_f
+
+# Sentry CDU (power strip) on the sample table: outlets A1-A8, B1-B8
+with safe_load('Sample table CDU'):
+    from mfx.sample_cdu import SentryCDU16
+    sample_cdu = SentryCDU16('MFX:SAMPLETBL:PWR:1', name='sample_cdu')
