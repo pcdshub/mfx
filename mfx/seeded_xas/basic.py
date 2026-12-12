@@ -476,6 +476,11 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
     from .subscan import log_parabola
     import numpy as np
+    if str(getattr(x.settings, 'beam_mode', '')).lower() == 'sase':
+        print("\033[1;33moverlap: beam mode SASE: the SASE spectrum is broad, so the scan shows a plateau, not a peak "
+              "(12-11: flat for SET1 = DCCM + 23..32 eV). It records and reports, but set the offset by hand from the "
+              "plateau centre: x.profile_set(seed_offset_eV=...). basic_xanes/fine_xanes need no overlap in SASE.\033[0m")
+        update_offset = False
     if half is None:
         known = 'seed_offset_eV' in (getattr(x, 'session_values', None) or {})
         if not known and centre is None:
@@ -1008,6 +1013,10 @@ def fine_xanes(x, cycles=6, dwell=4.0, overlap=True, e_overlap=7120.0, grids=Non
     Stops on Ctrl-C, on an overlap with no peak, or on a scan that is not complete. One eLog line per scan and a
     summary at the end. Returns the list of (cycle, grid, run, status)."""
     gr = dict(grids or fine_grids())
+    if overlap and str(getattr(x.settings, 'beam_mode', '')).lower() == 'sase':
+        print(f"fine XANES: beam mode SASE: no overlap (SASE is too broad to peak on); SET1 = DCCM + "
+              f"{float(getattr(x.profile, 'seed_offset_eV', 0.0) or 0.0):+.1f} eV (x.profile_set(seed_offset_eV=...))")
+        overlap = False
     if combine:
         allg = sorted(set(round(float(e), 3) for g in gr.values() for e in g))
         est = len(allg) * (dwell + FINE_S_PER_POINT_OVERHEAD) / 60.0
