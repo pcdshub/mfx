@@ -205,8 +205,9 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
     """Stochastic XANES (DCCM OUT, pink SASE): SET1 walked through the XANES range so the SASE spectra (15-25 eV wide,
     each shot recorded by the XRT) sample it evenly. SASE-centre targets e_lo..e_hi in step (true eV) -> SET1
     (stochastic_set1: offset = SASE - SET1, profile pink_sase_minus_set1_eV; gain = SASE eV per SET1 eV), visited in
-    a triangle (order='triangle', up and down) or 'up' pattern, dwell s each, inside `runs` recorded DAQ runs of at
-    most `minutes` each (< 8.5 min, Jungfrau file limit); the pattern carries on across runs. Per point: host-time
+    a triangle (order='triangle', up and down) or 'up' pattern, dwell s each, back and forth for as long as each
+    recorded DAQ run lasts: `runs` runs of `minutes` (< 8.5 min, Jungfrau file limit), bounded by that time, not by
+    the number of points (dwell sets the sweep speed); the pattern carries on across runs. Per point: host-time
     window, SET1 target and readback, a CA mean of (monitor - pedestal) and GD over the dwell (points CSV per run,
     one eLog line per run). SET1 inside the ACR request range (profile acr_list_request). Ctrl-C or an error: the
     run is ended and SET1 goes back to its start. The attenuator is never written: the pink fluence is the
@@ -234,12 +235,11 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
     mon_key = monitor or getattr(x.settings, 'tput_mon', None) or p.throughput_default
     mon = p.throughput_monitors[mon_key]
     ped = float(p.dg1_pedestal) if mon_key == 'DG1' else 0.0
-    per_run = max(1, int(minutes * 60 // (float(dwell) + 0.5)))
     cyc = 2 * (len(es) - 1) if order == 'triangle' and len(es) > 1 else len(es)
     print(f"stochastic{(' [' + label + ']') if label else ''}: SASE centres {es[0]:.0f}..{es[-1]:.0f} eV in {step:g} "
           f"({len(es)} points; SET1 {s1s[0]:.1f}..{s1s[-1]:.1f}, SASE - SET1 {off:+.1f} eV, gain {gain:g}), {order}, "
-          f"{dwell:g} s each: {per_run} points = {per_run / cyc:.1f} sweeps per run, {int(runs)} run(s) of "
-          f"<= {minutes:g} min; SET1 now {set1_0:.2f}")
+          f"{dwell:g} s each ({cyc} points per up-and-down sweep): back and forth until {minutes:g} min of recording, "
+          f"{int(runs)} run(s); SET1 now {set1_0:.2f}")
     if check_beam and not beam_check(x, 'stochastic'):
         print("stochastic: not started (beam check)")
         return None
@@ -252,7 +252,7 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
             if daq is not None:
                 run = daq.begin(True)
             print(f"stochastic run {rr + 1}/{int(runs)}: DAQ run {run}")
-            while len(rows) < per_run and time.time() - t_run0 + float(dwell) <= minutes * 60:
+            while time.time() - t_run0 + float(dwell) <= minutes * 60:      # bounded by the recording time only
                 i = _pattern(len(es), order, k)
                 w = vr.write(s1s[i], settle_s=0.0)
                 t0 = time.time()
@@ -261,7 +261,8 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
                 rows.append(dict(point=len(rows), k=k, sase_target_eV=es[i], set1_sp=s1s[i], set1_rbv=_f(w.get('readback')),
                                  signal=sig, gd_mJ=gd, value=(sig - ped) / gd if (sig == sig and gd == gd and gd > 0) else float('nan'),
                                  n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time()))
-                print(f"  {len(rows):3d}/{per_run}  SASE {es[i]:7.1f}  SET1 {s1s[i]:8.2f}", end='\r', flush=True)
+                print(f"  {len(rows):4d}  {time.time() - t_run0:5.0f} / {minutes * 60:.0f} s  SASE {es[i]:7.1f}  SET1 {s1s[i]:8.2f}",
+                      end='\r', flush=True)
                 k += 1
             print()
             status = 'complete'
