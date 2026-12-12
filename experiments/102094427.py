@@ -477,6 +477,16 @@ class User:
         """n recorded runs of `seconds` with nothing moving (blanks, references, waits while ACR tunes); < 8.5 min."""
         return self._run('static', shift3.static, seconds=seconds, label=label, n=n, record=record)
 
+    def xanes(self, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, **kw):
+        """Mono XANES (DCCM IN): `cycles` runs over a named grid ('heme' 42 points 7100-7165 eV, 'heme_dichroic' 16;
+        x.grids()) or a list; each run refused over 8.5 min; tfs=True TFS tracking, track='th' XRT tracking (both
+        off by default); sase_every=k re-measures the follow offset every k cycles; parks at the grid centre."""
+        return self._run('xanes', sase_dccm.xanes, grid=grid, dwell=dwell, cycles=cycles, tfs=tfs, track=track, **kw)
+
+    def grids(self, dwell=9.0):
+        """The named XANES grids: points, range, run length at `dwell` (with and without TFS tracking)."""
+        return sase_dccm.grids(self, dwell=dwell)
+
     def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
                     check_beam=True, tfs=None, tfs_clamp=False):
         """One recorded run over an energy grid (true eV): DCCM IN: DCCM + SET1 (follow offset); DCCM OUT: SET1 only."""
@@ -537,6 +547,6 @@ class User:
 
 _METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
             'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic',
-            'stochastic_fixed', 'static', 'basic_xanes',
+            'stochastic_fixed', 'xanes', 'grids', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

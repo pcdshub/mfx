@@ -404,3 +404,111 @@ def stochastic_fixed(x, seconds=480.0, runs=1, e=None, label='', record=True, ch
     lab = f"stochastic fixed, SET1 {set1:.2f} ({est}){(', ' + label) if label else ''}"
     print(f"stochastic_fixed: {int(runs)} run(s) of {float(seconds):g} s, nothing moves; {lab}")
     return shift3.static(x, seconds=seconds, label=lab, n=runs, record=record)
+
+
+# ---------------------------------------------------------------------------
+# Mono XANES (PLAN 8.1): named grids, run-length guard, cycles
+
+GRIDS = {
+    # 42 points: pre-edge, the edge and the dichroic features in 1 eV, the post-edge in 2-5 eV (PLAN 8.1)
+    'heme': ([7100.0, 7105.0, 7108.0] + [float(e) for e in range(7110, 7139)]
+             + [7140.0, 7142.0, 7144.0, 7146.0, 7148.0, 7150.0, 7153.0, 7156.0, 7160.0, 7165.0]),
+    # 16 points for low hit rates: pre-edge 7112-7114 and the dichroic features at 7130, 7137, 7160 (Arcovito 2007)
+    'heme_dichroic': [7105.0, 7112.0, 7113.0, 7114.0, 7120.0, 7125.0, 7128.0, 7130.0, 7132.0, 7135.0, 7137.0,
+                      7140.0, 7146.0, 7150.0, 7160.0, 7165.0],
+}
+# basic_xanes time between dwells against the step (12-11 points CSVs, 0.5 s settle); the run start (DAQ begin, the
+# first DCCM approach) and the first TFS approach come on top
+_STEP_S = ((0.5, 1.18), (1.0, 1.38), (2.0, 1.60), (3.0, 1.79), (4.0, 1.90), (5.0, 2.09))
+RUN_START_S, TFS_START_S = 25.0, 20.0
+RUN_LIMIT_MIN = 8.5                     # Jungfrau file limit per run (500 GiB at ~10.6 min)
+
+
+def grid_points(grid):
+    """A named grid ('heme', 'heme_dichroic') or a list of true energies -> sorted unique list (eV)."""
+    if isinstance(grid, str):
+        if grid not in GRIDS:
+            raise ValueError(f"unknown grid {grid!r}: {', '.join(GRIDS)} or a list of energies")
+        g = GRIDS[grid]
+    else:
+        g = [float(e) for e in grid]
+    return sorted(set(round(float(e), 3) for e in g))
+
+
+def xanes_time(grid, dwell, tfs=False):
+    """Estimated length (s) of one basic_xanes run over the grid: dwell per point, the measured step overheads,
+    the run start and, with tfs, the first stage approach."""
+    import numpy as np
+    g = grid_points(grid)
+    xs, ys = zip(*_STEP_S)
+    steps = np.diff(g)
+    ovh = sum(float(np.interp(s, xs, ys)) + max(0.0, s - xs[-1]) * (ys[-1] - ys[-2]) / (xs[-1] - xs[-2]) for s in steps)
+    return len(g) * float(dwell) + ovh + RUN_START_S + (TFS_START_S if tfs else 0.0)
+
+
+def grids(x=None, dwell=9.0):
+    """The named grids: points, range, and the run length at `dwell` with and without TFS tracking."""
+    out = {}
+    for name, g in GRIDS.items():
+        t0, t1 = xanes_time(g, dwell) / 60, xanes_time(g, dwell, tfs=True) / 60
+        out[name] = dict(points=len(g), lo=min(g), hi=max(g), min_at_dwell=t0, min_at_dwell_tfs=t1)
+        print(f"  {name:14s} {len(g):3d} points {min(g):.0f}-{max(g):.0f} eV: {t0:.1f} min at {dwell:g} s "
+              f"({t1:.1f} min with tfs=True)")
+    return out
+
+
+def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, e_ref=None, sase_every=0, centre=None,
+          check_beam=True, max_minutes=RUN_LIMIT_MIN):
+    """Mono XANES (DCCM IN): `cycles` recorded runs over a named grid ('heme': 42 points 7100-7165 eV;
+    'heme_dichroic': 16 points; x.grids() lists them) or a list of true energies. Each run is one basic_xanes: DCCM
+    (DCCM offset) + SET1 (follow offset), the TFS stage with tfs=True, the XRT with track='th' / 'all' (e_ref: the
+    energy the XRT is aligned for, default the grid centre). A run whose estimated length exceeds max_minutes (8.5,
+    Jungfrau file limit) is refused before anything moves; the message gives the longest dwell that fits.
+    sase_every=k: x.sase_scan(centre, apply=True) before every k-th cycle after the first (re-measures the follow
+    offset). Without a follow offset it asks before scanning. Stops at a failed or Ctrl-C'd run. At the end the DCCM
+    and SET1 go to the grid centre (basic_xanes leaves the DCCM at the last point). Returns the run dicts."""
+    from . import basic
+    d, p = x.dev, x.profile
+    g = grid_points(grid)
+    name = grid if isinstance(grid, str) else f"{len(g)}-point list"
+    if d.dccm_state() != 'IN':
+        print("xanes: the DCCM is not IN; mono XANES needs the DCCM band (x.dccm_in(E) first; pink: x.stochastic)")
+        return None
+    if tfs is None:
+        tfs = bool(getattr(p, 'tfs_track_scans', False))
+    est = xanes_time(g, dwell, tfs)
+    if est > float(max_minutes) * 60:
+        dmax = (float(max_minutes) * 60 - (est - len(g) * float(dwell))) / len(g)
+        raise ValueError(f"xanes: one run over '{name}' at {float(dwell):g} s takes about {est / 60:.1f} min, over the "
+                         f"{float(max_minutes):g} min run limit: use dwell <= {max(dmax, 0):.1f} s or a shorter grid")
+    c = float(centre) if centre is not None else float(g[len(g) // 2])
+    if getattr(p, 'seed_offset_eV', None) is None:
+        print("\033[1;31mxanes: no follow offset this shift (SET1 would equal the DCCM setpoint): x.sase_scan(centre="
+              f"{c:.0f}, apply=True) or x.set_follow(offset)\033[0m")
+        if str(getattr(x, '_ask', input)("xanes: type 'go' to scan anyway, Enter to stop: ")).strip().lower() != 'go':
+            print("xanes: not started")
+            return None
+    print(f"xanes '{name}': {len(g)} points {g[0]:.1f}-{g[-1]:.1f} eV, {float(dwell):g} s, about {est / 60:.1f} min per "
+          f"run, {int(cycles)} cycle(s); follow offset {getattr(p, 'seed_offset_eV', None)}, DCCM offset "
+          f"{dccm_offset(x):+.2f} eV, TFS {'tracking' if tfs else 'fixed'}, XRT {track or 'parked'}")
+    runs = []
+    for k in range(int(cycles)):
+        if sase_every and k and k % int(sase_every) == 0:
+            sr = sase_scan(x, centre=c, apply=True, check_beam=check_beam)
+            print(f"xanes cycle {k + 1}: follow offset {'%+.2f eV' % sr['offset_eV'] if sr and sr.get('offset_eV') is not None else 'NOT updated'}")
+        print(f"--- xanes cycle {k + 1}/{int(cycles)} ---")
+        r = basic.basic_xanes(x, grid=g, dwell=dwell, tfs=tfs, track=track, e_ref=(c if e_ref is None else e_ref),
+                              check_beam=check_beam)
+        runs.append(r)
+        if not r or r.get('status') != 'complete':
+            print(f"xanes: stopped after cycle {k + 1} ({(r or {}).get('status', 'not started')})")
+            break
+    try:
+        basic.goto(x, c)
+    except Exception as ex:
+        print(f"WARNING xanes: DCCM/SET1 not parked at {c:.1f} eV ({ex!r}): x.goto({c:.0f})")
+    done = [r for r in runs if r and r.get('status') == 'complete']
+    x.log(f"xanes '{name}' ({len(g)} points {g[0]:.0f}-{g[-1]:.0f} eV, {float(dwell):g} s, TFS {'tracking' if tfs else 'fixed'}, "
+          f"XRT {track or 'parked'}): {len(done)} of {int(cycles)} runs complete: "
+          + ', '.join(str(r.get('run')) for r in runs if r) + f"; parked at {c:.1f} eV")
+    return runs
