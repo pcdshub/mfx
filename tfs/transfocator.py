@@ -158,7 +158,11 @@ class MFXTransfocator(TransfocatorBase):
     # downstream at 7-10 keV. Re-derived from 2025-2026 production
     # configurations (no-prefocus at 7.0-7.2 keV and 750 um prefocus at
     # 8.5-9.8 keV, >= 5-10 h at fixed stage): 400.13 +/- 0.06 m.
-    def __init__(self, prefix, *, nominal_sample=400.13, **kwargs):
+    # Measured at the sample since: 2026-12-06, focus scan on the jet with
+    # TFS 04,05,06 and no prefocus at 7120 eV, best focus at stage 210 mm;
+    # 2026-12-12, 750 prefocus + TFS 02,04,06 at 7110 eV (real), best focus
+    # at stage 151 mm. Both image at 400.169 m.
+    def __init__(self, prefix, *, nominal_sample=400.169, **kwargs):
         self.nominal_sample = nominal_sample
         super().__init__(prefix, **kwargs)
 
@@ -236,7 +240,7 @@ class MFXTransfocator(TransfocatorBase):
         ----------
         target : float, optional
             The target image of the lens array. By default this is
-            `nominal_sample i.e. 400.13`
+            `nominal_sample i.e. 400.169`
 
         energy_eV : int, optional
             Select the energy in eV.
@@ -317,7 +321,7 @@ class MFXTransfocator(TransfocatorBase):
         ----------
         target : float, optional
             The target image of the lens array. By default this is
-            `nominal_sample i.e. 400.13`
+            `nominal_sample i.e. 400.169`
 
         energy : int, optional
             Select the energy in eV.
