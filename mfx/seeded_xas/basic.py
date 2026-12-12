@@ -6,6 +6,7 @@ crystal with it). DCCM IN: the DCCM goes to E - DCCM offset (accepted this shift
 The true energy comes offline from the XRT spectrometer (DCCM out) or the DCCM offset (DCCM in).
 """
 import csv
+import math
 import time
 
 from .requests import VernierRequest
@@ -54,6 +55,37 @@ class XrtTracker:
             sts += [self.h.tth.move(self.tth0, wait=False), self.h.camy.move(self.cy0, wait=False)]
         for st in sts:
             st.wait(timeout=120.0)
+
+
+def xrt_tracker(x, track, e_ref, what='scan'):
+    """Optional XRT spectrometer tracking for any scan: track=None (the default) = XRT parked; 'th' = the crystal
+    angle follows the energy; 'all' = crystal, camera tth (2 dth) and camy. Relative to e_ref, the energy the XRT is
+    aligned for now (XrtTracker). Returns the tracker or None (off, or the XRT locked by profile xrt_locked)."""
+    if not track:
+        return None
+    if track not in ('th', 'all', True):
+        raise ValueError("track must be None, 'th' or 'all'")
+    if getattr(x.profile, 'xrt_locked', False):
+        print(f"{what}: XRT locked (profile xrt_locked): no XRT tracking, the arm stays put")
+        return None
+    trk = XrtTracker(x.dev.xrt, 'th' if track is True else track, e_ref)
+    print(f"{what}: XRT tracking '{trk.track}' from th {trk.th0:.4f} deg at {trk.e_ref:.1f} eV")
+    return trk
+
+
+def tfs_to(x, e_eV, back=None):
+    """TFS stage to the tracked focus for e_eV (true eV; needs this shift's x.tfs_anchor), from below; returns z."""
+    p = x.profile
+    stage = x.dev.tfs.translation
+    z = tfs_target(p, float(e_eV))
+    lo, hi = p.tfs_stage_range_mm
+    b = float(p.tfs_track_backlash_mm if back is None else back)
+    if not lo + b <= z <= hi - b:
+        raise ValueError(f"TFS target {z:.1f} mm for {float(e_eV):.1f} eV is outside the stage range {lo}-{hi} mm")
+    if float(stage.position) >= z - 1e-3:
+        stage.mv(z - b, wait=True, timeout=120)
+    stage.mv(z, wait=True, timeout=120)
+    return float(stage.position)
 
 
 PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 0 OPEN, 1/2 CLOSED
@@ -395,6 +427,7 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
             last_sp = e - off
             e_set1 = (e - off + so) if move_dccm else e
             th = trk.goto(e) if trk else ''
+            tth, cy = (float(trk.h.tth.position), float(trk.h.camy.position)) if trk else ('', '')
 
             w = vr.write(e_set1, settle_s=settle)
             t0 = time.time()
@@ -414,7 +447,8 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
             rows.append(dict(point=i, e_req_eV=e, set1_rbv_eV=vr.get(),
                              dccm_sp_eV=(e - off) if move_dccm else '',
                              dccm_rbv_eV=m.get('rbv_eV', '') if m else '',
-                             t_write=w.get('t_move_start', ''), xrt_th_deg=th, t_dwell_start=t0, t_dwell_end=t1,
+                             t_write=w.get('t_move_start', ''), xrt_th_deg=th, xrt_tth_deg=tth, xrt_camy_mm=cy,
+                             t_dwell_start=t0, t_dwell_end=t1,
                              tfs_z_mm=tz))
             per = (t1 - t_scan0) / (i + 1)
             eta = per * (len(grid) - i - 1)
@@ -454,7 +488,8 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as f:
         wr = csv.DictWriter(f, fieldnames=['point', 'e_req_eV', 'set1_rbv_eV', 'dccm_sp_eV', 'dccm_rbv_eV',
-                                           't_write', 'xrt_th_deg', 't_dwell_start', 't_dwell_end', 'tfs_z_mm'])
+                                           't_write', 'xrt_th_deg', 'xrt_tth_deg', 'xrt_camy_mm', 't_dwell_start',
+                                           't_dwell_end', 'tfs_z_mm'])
         wr.writeheader()
         wr.writerows(rows)
     msg = (f"basic XANES {name}: {status}; {len(rows)}/{len(grid)} points {grid[0]:.1f}-{grid[-1]:.1f} eV, "
@@ -593,10 +628,21 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
                 run=run, csv=str(out), peak_over_ends=poe, half=half)
 
 
-def goto(x, e_eV, seed=True, backlash=1.0):
+def goto(x, e_eV, seed=True, backlash=1.0, track=None, tfs=False):
     """Move to a true photon energy: DCCM to E - dccm_offset (accepted this shift, else 0), from below; SET1 to
-    DCCM + seed_offset_eV (seed=True; seed=False leaves SET1), from below. DCCM out: SET1 only, to E."""
+    DCCM + seed_offset_eV (seed=True; seed=False leaves SET1), from below. DCCM out: SET1 only, to E.
+    track='th' / 'all': the XRT follows (from the energy it is aligned for now: the DCCM energy, or with the DCCM
+    out the SASE = SET1 + pink_sase_minus_set1_eV); tfs=True: the TFS stage to the focus for the new energy. Both
+    off by default."""
     d = x.dev
+    po = getattr(x.profile, 'pink_sase_minus_set1_eV', None)
+    try:
+        if d.dccm_state() == 'IN':
+            e_was = _f(d.dccm_setpoint_eV()) + _goto_offset(x)
+        else:
+            e_was = VernierRequest(d, d.clock).get() + (float(po) if po is not None else 0.0)
+    except Exception:
+        e_was = float('nan')
     off = 0.0
     try:
         acc = x.rec.accepted('dccm_offset')
@@ -624,8 +670,28 @@ def goto(x, e_eV, seed=True, backlash=1.0):
         vr.write(s1 - backlash, settle_s=0.0)
         vr.write(s1, settle_s=0.3)
         msg = f"goto {e_eV:.2f} eV: DCCM {st}, SET1 {s1:.2f}"
+    e_now = float(e_eV) if st == 'IN' else float(e_eV) + (float(po) if po is not None else 0.0)
+    if track:
+        if not math.isfinite(e_was):
+            print("goto: the previous energy is not known: XRT not tracked")
+        else:
+            trk = xrt_tracker(x, track, e_was, 'goto')
+            if trk is not None:
+                th = trk.goto(e_now)
+                msg += f", XRT th {th:.4f} ({trk.track}, {e_was:.1f} -> {e_now:.1f} eV)"
+    if tfs:
+        z = tfs_to(x, e_now)
+        msg += f", TFS {z:.2f} mm (focus for {e_now:.1f} eV)"
     print(msg)
     return msg
+
+
+def _goto_offset(x):
+    try:
+        acc = x.rec.accepted('dccm_offset')
+        return float(acc['value']) if acc else 0.0
+    except Exception:
+        return 0.0
 
 
 def _f(v):
@@ -1157,12 +1223,13 @@ def _xrt_filter(x, pos, timeout=480.0):
     print(f"XRT filter wheel at {m.position:.2f} deg")
 
 
-def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False):
+def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False, tfs=None):
     """XRT Fe-foil fine scan, DCCM IN, mono beam on the XRT (usable during a hutch access: the XRT is upstream of
     the hutch, so the MFX pulse picker / stopper may be closed; the beam check is off by default).
     One basic_xanes run per foil state on the same grid (default 7100-7125 eV in 0.5 eV, 51 points, 2 s: ~5 min
     each, under the 9 min DAQ limit): foil OUT (reference) then foil IN, then the foil goes back OUT.
-    The XRT is not moved (locked). Offline: offline/xrt_foil_fine.py --out <run> --in <run> gives the Fe edge
+    The XRT is not moved (it is the calibration: no XRT tracking); tfs=True moves the TFS stage with the energy
+    (basic_xanes tfs). Offline: offline/xrt_foil_fine.py --out <run> --in <run> gives the Fe edge
     on dccm_E_plc (-> DCCM offset) and the XRT pixel map at this XRT position (-> x.xrt_set_map)."""
     import numpy as np
     p = x.profile
@@ -1175,7 +1242,7 @@ def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False
         for state in order:
             print(f"--- XRT Fe foil {state.upper()} ---")
             _xrt_filter(x, pos[state])
-            r = basic_xanes(x, grid=g, dwell=dwell, check_beam=check_beam) or {}
+            r = basic_xanes(x, grid=g, dwell=dwell, check_beam=check_beam, tfs=tfs) or {}
             runs[state] = r.get('run')
             if r.get('status') != 'complete':
                 print(f"STOP: foil {state} run {r.get('run')} {r.get('status')}")

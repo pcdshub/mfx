@@ -47,7 +47,10 @@ PROFILE = MFX_PROFILE.with_changes(
     # XRT map of 12-12 (results/lbgee/xrtcal): notch runs 2-6 (DCCM 7110-7130, 0.05800 eV/px, rms 0.3 px) + pink
     # Fe foil run 7 (edge at px 960.2 = 7111.2 eV), at th 38.8843 / tth 79.7786; the crystal moved to th 39.0263 at
     # about 08:30 with tth unchanged: valid to about 1 eV (the map follows tth)
-    xrt_map_e0=7111.2, xrt_map_px0=960.2, xrt_map_disp=0.05800, xrt_map_th=38.8843, xrt_map_tth=79.7786)
+    xrt_map_e0=7111.2, xrt_map_px0=960.2, xrt_map_disp=0.05800, xrt_map_th=38.8843, xrt_map_tth=79.7786,
+    # no seeding here: the 12-06 XRT lock (ACR seeding tuning) does not apply. The XRT moves only when a scan is
+    # given track='th' / 'all' (off by default); every tracked point logs th, tth, camy (the map moves with them)
+    xrt_locked=False)
 
 
 def shift_id_for(t=None):
@@ -364,10 +367,11 @@ class User:
         """Same as x.vernier_check() (the name the SET1 write lock's message gives)."""
         return self.vernier_check(delta_eV)
 
-    def goto(self, e_eV, seed=True, backlash=1.0):
+    def goto(self, e_eV, seed=True, backlash=1.0, track=None, tfs=False):
         """Go to a true photon energy: DCCM IN: DCCM to E - DCCM offset and SET1 to DCCM + follow offset (seed=False
-        leaves SET1), both from below; DCCM OUT: SET1 to E."""
-        return self._run('goto', basic.goto, e_eV, seed=seed, backlash=backlash)
+        leaves SET1), both from below; DCCM OUT: SET1 to E. track='th'/'all': the XRT follows; tfs=True: the TFS
+        stage to the focus for E (both off by default)."""
+        return self._run('goto', basic.goto, e_eV, seed=seed, backlash=backlash, track=track, tfs=tfs)
 
     def dccm_in(self, e_eV=None, timeout=60.0):
         """Insert the DCCM (the MFX attenuator goes to 1 once IN, D76); with e_eV (true eV) the DCCM then moves there
@@ -436,7 +440,8 @@ class User:
 
     # ---- scans --------------------------------------------------------------------------------------------------
     def sase_scan(self, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, apply=False, **kw):
-        """DCCM over the top of the SASE (DCCM IN, SET1 fixed): SASE centre and FWHM; apply=True sets the follow offset."""
+        """DCCM over the top of the SASE (DCCM IN, SET1 fixed): SASE centre and FWHM; apply=True sets the follow offset.
+        track='th'/'all': the XRT follows the DCCM; tfs=True: the TFS stage keeps the focus (both off by default)."""
         return self._run('sase_scan', sase_dccm.sase_scan, half=half, step=step, read_s=read_s, centre=centre,
                          record=record, apply=apply, **kw)
 
@@ -457,7 +462,8 @@ class User:
 
     def stochastic(self, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minutes=8.0, order='triangle', **kw):
         """Stochastic XANES, DCCM OUT: SET1 walked so the SASE centre sweeps e_lo..e_hi (true eV) in step, dwell s per
-        point (triangle: up and down), in `runs` recorded runs of <= minutes; SET1 back at the end. gain=, offset=."""
+        point (triangle: up and down), in `runs` recorded runs of <= minutes; SET1 back at the end. gain=, offset=;
+        track='th'/'all': the XRT follows the SASE (off by default)."""
         return self._run('stochastic', sase_dccm.stochastic, e_lo=e_lo, e_hi=e_hi, step=step, dwell=dwell, runs=runs,
                          minutes=minutes, order=order, **kw)
 
@@ -514,9 +520,10 @@ class User:
         return self._run('xrt_calibrate', shift3.xrt_calibrate, e_eV=e_eV, offset_deg=offset_deg, rock=rock,
                          recentre_tol_eV=recentre_tol_eV, frames=frames, set1_foil=set1_foil)
 
-    def xrt_foil_scan(self, grid=None, dwell=2.0):
-        """DCCM-in XRT Fe-foil runs (foil out, then in) for the DCCM offset offline (offline/xrt_foil_fine.py)."""
-        return self._run('xrt_foil_scan', basic.xrt_foil_scan, grid=grid, dwell=dwell)
+    def xrt_foil_scan(self, grid=None, dwell=2.0, tfs=None):
+        """DCCM-in XRT Fe-foil runs (foil out, then in) for the DCCM offset offline (offline/xrt_foil_fine.py); the XRT
+        never moves; tfs=True: the TFS stage follows the energy."""
+        return self._run('xrt_foil_scan', basic.xrt_foil_scan, grid=grid, dwell=dwell, tfs=tfs)
 
     # ---- transfocator ----------------------------------------------------------------------------------------------
     def tfs_anchor(self, e_eV, z_mm=None):

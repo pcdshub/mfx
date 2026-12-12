@@ -9,7 +9,7 @@ import csv
 import math
 import time
 
-from .basic import beam_check, dccm_from_below
+from .basic import TfsTracker, beam_check, dccm_from_below, tfs_target, tfs_to, xrt_tracker
 from .requests import KRequest, VernierRequest
 from .scan import DaqRun
 
@@ -24,6 +24,15 @@ def _f(v):
         return float('nan')
 
 
+def _track_pos(trk, e):
+    """XRT to e if tracking (XrtTracker), then th, tth, camy as read (NaN when not tracking): the XRT energy map
+    moves with them, so every tracked point logs all three."""
+    if trk is None:
+        return float('nan'), float('nan'), float('nan')
+    trk.goto(e)
+    return float(trk.h.th.position), float(trk.h.tth.position), float(trk.h.camy.position)
+
+
 def dccm_offset(x):
     """DCCM offset (true - PLC, eV) set this shift (x.set_dccm_offset), else 0."""
     try:
@@ -34,7 +43,7 @@ def dccm_offset(x):
 
 
 def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, apply=False, recentre=1, backlash=1.0,
-              check_beam=True, monitor=None, fwhm_range=(8.0, 30.0)):
+              check_beam=True, monitor=None, fwhm_range=(8.0, 30.0), track=None, tfs=None):
     """DCCM over the top of the SASE, DCCM IN: SET1 is not written; the DCCM steps from below over centre +- half
     (true eV; DCCM setpoint = E - DCCM offset), a read_s CA mean of (monitor - pedestal) / gas detector at each step,
     Gaussian + constant fit (energy_calib.fit_peak) -> SASE centre and FWHM. A peak at the window edge moves the
@@ -43,7 +52,10 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
     FWHM inside fwhm_range (8-30 eV: SASE through the ~1 eV band). Afterwards the DCCM sits at the SASE centre (from
     below), or back at its start when there is no fit; a Ctrl-C or an error also puts it back. apply=True sets the follow offset seed_offset_eV = SET1 - SASE centre (DCCM setpoint scale),
     used by basic_xanes / goto (SET1 = DCCM + offset), with SET1, SET2 and KAct of the measurement in the eLog.
-    One recorded DAQ run (record=True) for all windows, points CSV, eLog line. Returns the fit and the offset."""
+    One recorded DAQ run (record=True) for all windows, points CSV, eLog line. Returns the fit and the offset.
+    track='th' / 'all': the XRT follows the DCCM energy (default None: parked); tfs=True: the TFS stage keeps the
+    focus with the DCCM energy (default profile tfs_track_scans, False). Both end at the SASE centre when the DCCM is
+    left there, else back at their start."""
     import numpy as np
     from mfx.energy_calib import fit_peak
     d, p = x.dev, x.profile
@@ -84,6 +96,12 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
     if check_beam and not beam_check(x, 'sase_scan'):
         print("sase_scan: not started (beam check)")
         return None
+    trk = xrt_tracker(x, track, (sp0 + off) if math.isfinite(sp0) else c, 'sase_scan')
+    if tfs is None:
+        tfs = bool(getattr(p, 'tfs_track_scans', False))
+    if tfs:
+        tfs_target(p, c)                        # no TFS anchor this shift: refuse before anything moves
+    tt = None
     rows, fits, run, status = [], [], None, 'failed'
     daq = DaqRun(d, d.clock, printer=print) if record else None
     try:
@@ -91,16 +109,30 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
             run = daq.begin(True)
         for w in range(int(recentre) + 1):
             es = [round(c - half + i * step, 3) for i in range(n)]
+            if tfs:
+                z0 = tt.z0 if tt is not None else None
+                tt = TfsTracker(d, p, es, clamp=True)
+                if z0 is not None:
+                    tt.z0 = z0                  # the stage goes back to where it was before the first window
+                if tt.clamped:
+                    print(f"sase_scan: TFS track held at the stage range for {len(tt.clamped)} points")
             win, last = [], None
-            for e in es:
+            for j, e in enumerate(es):
+                if tt is not None:
+                    tt.goto(e, j)                  # non-blocking: the stage moves while the DCCM moves
                 m = dccm_from_below(d, e - off, back=backlash, last=last)
                 last = e - off
+                th, tth, cy = _track_pos(trk, e)
+                tz = float(tt.stage.position) if tt is not None else float('nan')
+                if tt is not None:
+                    tt.check(e)
                 t0 = time.time()
                 rd = d.read_mean(mon, p.gas_detector_pv, read_s) or {}
                 sig, gd = _f(rd.get('signal')), _f(rd.get('norm'))
                 v = (sig - ped) / gd if (sig == sig and gd == gd and gd > 0) else float('nan')
                 pt = dict(window=w, e_true=e, dccm_sp=e - off, dccm_rbv=_f(m.get('rbv_eV')), signal=sig, gd_mJ=gd,
-                          value=v, n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time())
+                          value=v, n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time(),
+                          xrt_th_deg=th, xrt_tth_deg=tth, xrt_camy_mm=cy, tfs_z_mm=tz)
                 win.append(pt)
                 rows.append(pt)                 # per point: an interrupted window keeps its points in the CSV
                 print(f"  {len(win):3d}/{n}  {e:8.2f} eV  {v:10.4g}", end='\r', flush=True)
@@ -139,6 +171,27 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
             print(f"WARNING DCCM not moved to {target:.2f} eV ({ex!r}): move it by hand (x.goto)")
     sp_now = _f(d.dccm_setpoint_eV())
     placed = moved and math.isfinite(sp_now) and abs(sp_now - target) <= 0.1
+    trk_note = ''
+    if trk is not None:
+        try:
+            if ok and placed:
+                trk_note = f"; XRT th {trk.goto(cen):.4f} for the centre ({trk.track})"
+            else:
+                trk.restore()
+                trk_note = f"; XRT back at th {trk.th0:.4f}"
+        except BaseException as ex:
+            print(f"WARNING XRT not moved after sase_scan ({ex!r}): check it")
+            trk_note = '; XRT NOT placed: check it'
+    if tt is not None:
+        try:
+            if ok and placed:
+                trk_note += f"; TFS {tfs_to(x, cen):.1f} mm for the centre"
+            else:
+                tt.restore()
+                trk_note += f"; TFS back at {tt.z0:.1f} mm"
+        except BaseException as ex:
+            print(f"WARNING TFS stage not placed after sase_scan ({ex!r}): x.tfs_where")
+            trk_note += '; TFS NOT placed: check it'
     shown = [r for r in rows if r['window'] == (rows[-1]['window'] if rows else 0)]
     top = max([r['value'] for r in shown if r['value'] == r['value']] or [float('nan')])
     for r in shown:
@@ -151,7 +204,8 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as fh:
         wr = csv.DictWriter(fh, fieldnames=['window', 'e_true', 'dccm_sp', 'dccm_rbv', 'signal', 'gd_mJ', 'value',
-                                            'n_signal', 't_dwell_start', 't_dwell_end'])
+                                            'n_signal', 't_dwell_start', 't_dwell_end', 'xrt_th_deg', 'xrt_tth_deg',
+                                            'xrt_camy_mm', 'tfs_z_mm'])
         wr.writeheader()
         wr.writerows(rows)
     if ok:
@@ -164,7 +218,7 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
                + (f", FWHM {fw:.1f} eV outside {fwhm_range[0]:g}-{fwhm_range[1]:g}" if fw == fw and fit.get('ok') else '')
                + f") at SET1 {set1:.2f}; "
                + (f"DCCM back at {sp0:.2f}" if placed else f"DCCM NOT back at {sp0:.2f}: check it"))
-    msg += f"; ({mon_key} - {ped:g}) / GD, {len(rows)} points; points {out}"
+    msg += f"{trk_note}; ({mon_key} - {ped:g}) / GD, {len(rows)} points; points {out}"
     if apply and offset is not None:
         x.profile_set(seed_offset_eV=round(float(offset), 2))
         msg += f"; follow offset seed_offset_eV -> {offset:+.2f} eV (basic_xanes / goto: SET1 = DCCM + offset)"
@@ -201,7 +255,7 @@ def _pattern(n, order, k):
 
 
 def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minutes=8.0, order='triangle',
-               gain=1.0, offset=None, label='', record=True, check_beam=True, monitor=None):
+               gain=1.0, offset=None, label='', record=True, check_beam=True, monitor=None, track=None):
     """Stochastic XANES (DCCM OUT, pink SASE): SET1 walked through the XANES range so the SASE spectra (15-25 eV wide,
     each shot recorded by the XRT) sample it evenly. SASE-centre targets e_lo..e_hi in step (true eV) -> SET1
     (stochastic_set1: offset = SASE - SET1, profile pink_sase_minus_set1_eV; gain = SASE eV per SET1 eV), visited in
@@ -211,7 +265,8 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
     window, SET1 target and readback, a CA mean of (monitor - pedestal) and GD over the dwell (points CSV per run,
     one eLog line per run). SET1 inside the ACR request range (profile acr_list_request). Ctrl-C or an error: the
     run is ended and SET1 goes back to its start. The attenuator is never written: the pink fluence is the
-    operator's (PLAN 8.2: <= 5 % Fe excitation per pulse)."""
+    operator's (PLAN 8.2: <= 5 % Fe excitation per pulse). track='th' / 'all': the XRT follows the SASE target of
+    each point (default None: parked) and goes back with SET1."""
     d, p = x.dev, x.profile
     minutes = float(minutes)
     if minutes * 60 > 8.5 * 60:
@@ -243,6 +298,7 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
     if check_beam and not beam_check(x, 'stochastic'):
         print("stochastic: not started (beam check)")
         return None
+    trk = xrt_tracker(x, track, set1_0 + off, 'stochastic')
     out, k, stop = [], 0, False
     for rr in range(int(runs)):
         rows, run, status = [], None, 'failed'
@@ -255,12 +311,14 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
             while time.time() - t_run0 + float(dwell) <= minutes * 60:      # bounded by the recording time only
                 i = _pattern(len(es), order, k)
                 w = vr.write(s1s[i], settle_s=0.0)
+                th, tth, cy = _track_pos(trk, es[i])
                 t0 = time.time()
                 rd = d.read_mean(mon, p.gas_detector_pv, float(dwell)) or {}
                 sig, gd = _f(rd.get('signal')), _f(rd.get('norm'))
                 rows.append(dict(point=len(rows), k=k, sase_target_eV=es[i], set1_sp=s1s[i], set1_rbv=_f(w.get('readback')),
                                  signal=sig, gd_mJ=gd, value=(sig - ped) / gd if (sig == sig and gd == gd and gd > 0) else float('nan'),
-                                 n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time()))
+                                 n_signal=rd.get('n_signal'), t_dwell_start=t0, t_dwell_end=time.time(), xrt_th_deg=th,
+                                 xrt_tth_deg=tth, xrt_camy_mm=cy))
                 print(f"  {len(rows):4d}  {time.time() - t_run0:5.0f} / {minutes * 60:.0f} s  SASE {es[i]:7.1f}  SET1 {s1s[i]:8.2f}",
                       end='\r', flush=True)
                 k += 1
@@ -281,7 +339,8 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f, 'w', newline='') as fh:
             wr = csv.DictWriter(fh, fieldnames=['point', 'k', 'sase_target_eV', 'set1_sp', 'set1_rbv', 'signal', 'gd_mJ',
-                                                'value', 'n_signal', 't_dwell_start', 't_dwell_end'])
+                                                'value', 'n_signal', 't_dwell_start', 't_dwell_end', 'xrt_th_deg',
+                                                'xrt_tth_deg', 'xrt_camy_mm'])
             wr.writeheader()
             wr.writerows(rows)
         cover = sorted({r['sase_target_eV'] for r in rows})
@@ -299,14 +358,21 @@ def stochastic(x, e_lo=7100.0, e_hi=7165.0, step=5.0, dwell=10.0, runs=1, minute
         print(f"stochastic: SET1 back at {set1_0:.2f}")
     except BaseException as ex:
         print(f"WARNING stochastic: SET1 NOT back at {set1_0:.2f} ({ex!r}): x.goto({set1_0:.2f}) with the DCCM out")
+    if trk is not None:
+        try:
+            trk.restore()
+            print(f"stochastic: XRT back at th {trk.th0:.4f}")
+        except BaseException as ex:
+            print(f"WARNING stochastic: XRT NOT back at th {trk.th0:.4f} ({ex!r}): check it")
     return out
 
 
-def stochastic_fixed(x, seconds=480.0, runs=1, e=None, label='', record=True, check_beam=True):
+def stochastic_fixed(x, seconds=480.0, runs=1, e=None, label='', record=True, check_beam=True, track=None):
     """Basic stochastic XANES, DCCM OUT, nothing moves: `runs` recorded runs of `seconds` (<= 8.5 min, Jungfrau
     limit) at the present SET1, or after SET1 is set (from below) for a SASE centre e (true eV; SET1 = e - (SASE -
     SET1), profile pink_sase_minus_set1_eV). The runs are x.static runs (points CSV and eLog line per run; Ctrl-C ends
-    the current run) labelled with SET1 and the SASE-centre estimate."""
+    the current run) labelled with SET1 and the SASE-centre estimate. track='th' / 'all' with e=: the XRT moves to
+    that SASE energy once (default None)."""
     from . import shift3
     d, p = x.dev, x.profile
     if float(seconds) > 8.5 * 60:
@@ -321,8 +387,14 @@ def stochastic_fixed(x, seconds=480.0, runs=1, e=None, label='', record=True, ch
         lo, hi = float(p.acr_list_request[0]), float(p.acr_list_request[1])
         if not lo <= s1s[0] <= hi:
             raise ValueError(f"stochastic_fixed: SET1 {s1s[0]:.1f} outside the ACR request range {lo:g}..{hi:g} eV")
+        s_before = vr.get()
         vr.write(s1s[0] - 1.0, settle_s=0.0)
         vr.write(s1s[0], settle_s=0.3)
+        trk = xrt_tracker(x, track, s_before + off, 'stochastic_fixed') if math.isfinite(s_before) else None
+        if trk is not None:
+            print(f"stochastic_fixed: XRT th {trk.goto(float(e)):.4f} for the SASE at {float(e):.1f} eV")
+    elif track:
+        print("stochastic_fixed: no e=, nothing moves: no XRT tracking")
     set1 = vr.get()
     est = (f"SASE ~{set1 + float(off):.0f} eV" if (off is not None and math.isfinite(set1))
            else "SASE - SET1 not known")
