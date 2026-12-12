@@ -1,0 +1,502 @@
+"""mfx102094427 (proposal 1020944): Fe K-edge polarized XANES with the SASE+DCCM mono beam and stochastic XANES with
+pink SASE, on SFX microcrystals (equine heart myoglobin first; cytochrome c, MbCO) delivered by MESH. No seeding.
+
+Scan code only. Every method is a scan (motors move, live signals are read, one DAQ run is recorded or not, a points
+CSV and one eLog line are written) or one of the few moves and settings the scans need. Which method to use at each
+step is in the plan / run document, /sdf/home/l/lbgee/seeded_2026/mfx102094427_files/PLAN_mfx102094427.md. No step
+framework, calibration record, AMI constants file or procedure text lives here.
+
+hutch-python loads this file for the active experiment mfx102094427 and builds x = User(). By hand, in mfx3:
+    exec(open('experiments/102094427.py').read()); x = User()
+Values set with x.profile_set / x.set_dccm_offset / x.set_sample are kept in the shift folder and come back after
+an mfx3 restart (same shift).
+"""
+import datetime as _dt
+import inspect
+import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from mfx.seeded_xas import basic, sase_dccm, shift3
+from mfx.seeded_xas import requests as rq
+from mfx.seeded_xas.profile import MFX_PROFILE, TRACK_750_246
+
+EXP = 'mfx102094427'
+BRANCH = '1020947-seeded-xas'         # PI 12-12: the experiment stays on this branch
+# shift_id -> (start, end), local time US/Pacific (PI 12-12)
+SHIFTS = {
+    '20261212D': ('2026-12-12 06:00', '2026-12-13 00:00'),     # 18 h
+    '20261215N': ('2026-12-15 18:00', '2026-12-16 06:00'),
+}
+PROFILE = MFX_PROFILE.with_changes(
+    experiment=EXP, elog_tag='sase_xas',
+    seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
+    tfs_track=TRACK_750_246,           # 750 + TFS 02,04,06 (RSWCF); anchor this shift: x.tfs_anchor(E_real, z)
+    tfs_lenses_xanes=(2, 4, 6))
+
+
+def shift_id_for(t=None):
+    """The SHIFTS id whose window contains time t (default now), else <date>D (06-18 h) / <date>N (night); US/Pacific,
+    whatever the process time zone."""
+    from zoneinfo import ZoneInfo
+    now = _dt.datetime.fromtimestamp(time.time() if t is None else float(t), ZoneInfo('America/Los_Angeles'))
+    now = now.replace(tzinfo=None)
+    for sid, (a, b) in SHIFTS.items():
+        if _dt.datetime.strptime(a, '%Y-%m-%d %H:%M') <= now < _dt.datetime.strptime(b, '%Y-%m-%d %H:%M'):
+            return sid
+    if now.hour < 6:
+        return (now - _dt.timedelta(days=1)).strftime('%Y%m%d') + 'N'
+    return now.strftime('%Y%m%d') + ('D' if now.hour < 18 else 'N')
+
+
+def _pick_results_root(profile, shift_id):
+    """The candidate root that already holds this shift's session values (an mfx3 restart after an ACL change keeps the
+    shift in one folder), else the first writable candidate (probe: mkdir shift_<id> + a probe file)."""
+    roots = profile.results_roots()
+
+    def held(root):
+        try:
+            return (root / f"shift_{shift_id}" / User.SESSION_FILE).is_file()
+        except OSError:
+            return False
+    have = [r for r in roots if held(r)]
+    errs = []
+    for root in have + [r for r in roots if r not in have]:
+        dd = root / f"shift_{shift_id}"
+        try:
+            dd.mkdir(parents=True, exist_ok=True)
+            pr = dd / '.write_probe'
+            pr.write_text('ok')
+            pr.unlink()
+        except OSError as e:
+            errs.append(f"{root}: {type(e).__name__}")
+            continue
+        others = [str(r) for r in have if r != root]
+        if others:
+            print(f"\033[1;31mWARNING this shift's values are also under {others} and are NOT used (not writable): "
+                  f"check x.status() and set them again\033[0m")
+        return root
+    raise OSError("no writable results root: " + '; '.join(errs))
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float('nan')
+
+
+def _jsonable(o):
+    return float(o) if hasattr(o, '__float__') else str(o)
+
+
+class _Accepted:
+    """The one record lookup the reused scans make, x.rec.accepted('dccm_offset'), answered from this shift's
+    session values (x.set_dccm_offset)."""
+
+    def __init__(self, user):
+        self._u = user
+
+    def accepted(self, name):
+        v = self._u.session_values.get('_' + name)
+        return v if isinstance(v, dict) and 'value' in v else None
+
+
+class User:
+    """mfx102094427 scans; x.help() lists them."""
+
+    SESSION_FILE = 'session_values.json'
+
+    def __init__(self, live=True, results_root=None, shift_id=None, profile=None, ask=None, devices=None):
+        self._base_profile = profile or (devices.profile if devices is not None else PROFILE)
+        self.profile = self._base_profile
+        self._live = bool(live)
+        self._ask = ask or input
+        self._dev = devices                    # tests inject Devices.simulated(...); live devices are built lazily
+        self.shift_id = shift_id or shift_id_for()
+        self.results_root = Path(results_root) if results_root else _pick_results_root(self.profile, self.shift_id)
+        self.shift_dir = self.results_root / f"shift_{self.shift_id}"
+        self.shift_dir.mkdir(parents=True, exist_ok=True)
+        self.settings = SimpleNamespace(sample='none', beam_mode='sase', tput_mon='DG1')
+        self.rec = _Accepted(self)
+        self.session_values = {}
+        self._restore_session_values()
+        print(f"{EXP}: shift {self.shift_id}, results {self.shift_dir}; x.help() lists the scans")
+
+    # ---- plumbing -------------------------------------------------------------------------------------------------
+    def _restore_session_values(self):
+        f = self.shift_dir / self.SESSION_FILE
+        self.session_values = {}
+        if not f.exists():
+            return
+        try:
+            vals = json.loads(f.read_text())
+        except Exception as e:
+            print(f"WARNING {f} unreadable ({e!r}); session values not restored")
+            return
+        prof, bad = {}, []
+        for k, v in vals.items():
+            if k.startswith('_'):
+                continue
+            try:
+                self.profile.section_of(k)
+            except Exception:
+                bad.append(k)
+                continue
+            prof[k] = tuple(tuple(i) if isinstance(i, list) else i for i in v) if isinstance(v, list) else v
+        try:
+            self.profile = self.profile.with_changes(**prof)
+        except Exception as e:
+            print(f"WARNING session values not restored ({e!r})")
+            return
+        self.session_values = dict(vals)
+        if isinstance(vals.get('_sample'), str):
+            self.settings.sample = vals['_sample']
+        if self._dev is not None:
+            self._dev.profile = self.profile
+        extra = [k for k in vals if k.startswith('_')]
+        print(f"restored this shift's values ({f.name}): " + ', '.join(f"{k}={v}" for k, v in prof.items())
+              + (f"; also {', '.join(extra)}" if extra else '') + (f"; unknown fields ignored: {bad}" if bad else ''))
+
+    def _save(self, fields):
+        """Merge fields into the shift's session file: re-read it first (another mfx3 window may have saved since),
+        write a temporary file and rename it (never a torn file)."""
+        def js(v):
+            return [js(i) for i in v] if isinstance(v, (tuple, list)) else v
+        f = self.shift_dir / self.SESSION_FILE
+        try:
+            disk = json.loads(f.read_text()) if f.exists() else {}
+        except Exception:
+            disk = {}
+        merged = dict(disk)                    # the file wins over this window's older copy ...
+        for k, v in self.session_values.items():
+            merged.setdefault(k, v)            # ... which adds what the file does not have
+        merged.update({k: js(v) for k, v in fields.items()})
+        self.session_values = merged
+        try:
+            tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(self.session_values, indent=1, default=_jsonable))
+            os.replace(tmp, f)
+        except Exception as e:
+            print(f"WARNING session values not saved ({e!r}): they are lost at an mfx3 restart")
+
+    @property
+    def dev(self):
+        """Live devices, built on first use; write locks re-opened from this shift's first uses."""
+        if self._dev is None:
+            if not self._live:
+                raise RuntimeError("this User was built with live=False: no live devices")
+            from mfx.seeded_xas.devices import Devices
+            self._dev = Devices.from_profile(self.profile, live=True, shift_active=lambda: True)
+            opened = self._dev.interlock.open_from_first_use(self.session_values.get('_first_use') or {})
+            if opened:
+                print(f"write locks open from this shift's first use: {opened}")
+        return self._dev
+
+    def _post(self, msg, tag=None):
+        """eLog post with the current DAQ run; returns None when posted, else the reason."""
+        if self._dev is not None:
+            try:
+                run = self._dev.get_run()
+            except Exception:
+                run = None
+            return self._dev.post(msg, tag=tag, run=run, quiet=True)
+        try:
+            from mfx.seeded_xas.devices import post_elog
+            post_elog(msg, tags=self.profile.elog_tag if not tag else f"{self.profile.elog_tag},{tag}", expected=EXP)
+            return None
+        except Exception as e:
+            return f"{type(e).__name__}: {e}"
+
+    def _run(self, name, fn, *a, **kw):
+        try:
+            return fn(self, *a, **kw)
+        except KeyboardInterrupt:
+            print(f"{name}: stopped (Ctrl-C)")
+        except Exception as e:
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+        return None
+
+    # ---- session ----------------------------------------------------------------------------------------------
+    def help(self):
+        """This list (the run document says which scan to use at each step)."""
+        for name in _METHODS:
+            fn = getattr(self, name)
+            doc = (inspect.getdoc(fn) or '').split('\n')[0]
+            print(f"  x.{name}{inspect.signature(fn)}\n      {doc}")
+
+    def log(self, note):
+        """eLog line with the current DAQ run; also printed and kept in the shift folder's log.txt."""
+        msg = str(note)
+        print(msg)
+        err = self._post(msg)
+        try:
+            with open(self.shift_dir / 'log.txt', 'a') as fh:
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+        except Exception:
+            pass
+        if err is not None:
+            print(f"WARNING eLog post failed ({err}); the line is in {self.shift_dir / 'log.txt'}")
+
+    def profile_set(self, **fields):
+        """Set profile values for this shift (e.g. seed_offset_eV=27): saved, restored after an mfx3 restart, logged."""
+        try:
+            old = {k: getattr(self.profile, k) for k in fields}
+            self.profile = self.profile.with_changes(**fields)
+            if self._dev is not None:
+                self._dev.profile = self.profile
+            self._save(fields)
+            self.log(f"PROFILE {fields} (was {old})")
+        except Exception as e:
+            print(f"FAIL profile_set: {type(e).__name__}: {e}")
+
+    def set_sample(self, name):
+        """Sample label for the eLog lines and the points CSVs (e.g. 'mb_eq_xtal', 'mb_eq_sol', 'ip_foil')."""
+        self.settings.sample = str(name)
+        self._save({'_sample': str(name)})
+        self.log(f"SAMPLE {name}")
+
+    def set_dccm_offset(self, value_eV, sigma_eV, run, method=None, reason=None):
+        """DCCM offset (true - PLC, eV) for this shift, e.g. (0.66, 0.10, 12, 'XRT Fe foil, DCCM in'). Value, sigma, run
+        and the method (or reason=, as offline/xrt_foil_fine.py prints it) are required: no default is ever accepted."""
+        method = method if method is not None else reason
+        if not method:
+            raise TypeError("set_dccm_offset needs the method (or reason=): how the offset was measured")
+        rec = dict(value=float(value_eV), sigma=float(sigma_eV), run=run, method=str(method),
+                   t=time.strftime('%Y-%m-%d %H:%M:%S'))
+        self._save({'_dccm_offset': rec})
+        self.log(f"DCCM offset {rec['value']:+.3f} +- {rec['sigma']:.3f} eV (run {run}, {method}): scans put the "
+                 f"DCCM at E - offset")
+        return rec
+
+    def set_follow(self, offset_eV, reason='by hand'):
+        """SASE follow offset SET1 - DCCM (eV) by hand; x.sase_scan(apply=True) measures it."""
+        self.profile_set(seed_offset_eV=float(offset_eV))
+        self.log(f"follow offset SET1 - DCCM = {float(offset_eV):+.2f} eV ({reason})")
+
+    def status(self):
+        """One screen, read only: shift, DAQ, beam, DCCM, SET1/SET2/KAct, follow and DCCM offsets, XRT, TFS, Rowland,
+        SEER, sample, write locks."""
+        p, lines = self.profile, [f"{EXP} shift {self.shift_id}; results {self.shift_dir}"]
+        try:
+            d = self.dev
+        except Exception as e:
+            lines.append(f"  live devices: unavailable ({type(e).__name__}: {e})")
+            print('\n'.join(lines))
+            return
+
+        def rd(label, fn):
+            try:
+                lines.append(f"  {label}: {fn()}")
+            except Exception as e:
+                lines.append(f"  {label}: ? ({type(e).__name__}: {e})")
+        rd('DAQ state', lambda: d.daq.getState())
+        rd('DCCM', lambda: f"{d.dccm_state()}, {d.dccm_rbv_eV()[0]:.2f} eV (PLC); DCCM offset "
+                           f"{sase_dccm.dccm_offset(self):+.2f} eV")
+        rd('SET1 / SET2 / KAct', lambda: f"{_f(d.get(p.vernier_pv)):.2f} / {_f(d.get(p.k_pv)):.2f} eV / "
+                                         f"{_f(d.get(sase_dccm.KACT_PV)):.4f}")
+        rd('follow offset SET1 - DCCM', lambda: (f"{p.seed_offset_eV:+.2f} eV" if p.seed_offset_eV is not None else
+                                                 "not measured (x.sase_scan(apply=True))"))
+        rd('gas detector', lambda: f"{_f(d.get(p.gas_detector_pv)):.3f} mJ")
+        rd('DG1', lambda: f"{_f(d.get(p.throughput_monitors['DG1'])):.0f} (pedestal {p.dg1_pedestal:.0f})")
+        rd('pulse picker', lambda: d.pp_state())
+        rd('MFX attenuator T', lambda: f"{d.att_T():.3g}")
+        rd('XRT', lambda: '; '.join(basic.xrt_where(self, quiet=True)['lines']))
+        rd('XRT crystal offset', lambda: f"{p.xrt_crystal_offset_deg:+.3f} deg (GUI-energy convention)")
+        rd('TFS', lambda: self._tfs_line())
+        rd('Rowland C6 pitch', lambda: f"{_f(d.get(p.rowland_motors['tilt'] + '.RBV')):.3f} deg (window "
+                                       f"{p.rowland_pitch_window})")
+        rd('SEER stages', lambda: ', '.join(f"{k} {_f(d.get(v + '.RBV')):.3f}" for k, v in p.seer_parker.items()))
+        rd('sample', lambda: self.settings.sample)
+        rd('write locks', lambda: d.interlock.status())
+        print('\n'.join(lines))
+
+    def _tfs_line(self):
+        t, p = self.dev.tfs, self.profile
+        parts = [f"stage {float(t.translation.position):.2f} mm"]
+        for label, get in (('R_TFS', lambda: f"{float(t.tfs_radius.get()):.2f} um"),
+                           ('bypass', lambda: t.interlock.bypass.get()),
+                           ('FAULTED', lambda: t.interlock.faulted.get()),
+                           ('nominal IP', lambda: f"{t.nominal_sample} m")):
+            try:
+                parts.append(f"{label} {get()}")
+            except Exception:
+                parts.append(f"{label} ?")
+        parts.append(f"anchor {p.tfs_focus_anchor}; track lenses {p.tfs_lenses_xanes} with the 750")
+        return ', '.join(parts)
+
+    # ---- moves the scans need ---------------------------------------------------------------------------------
+    def vernier_check(self, delta_eV=1.0):
+        """SET1 + delta_eV and back with readback: the first use of SET1 this shift; opens the SET1 write lock."""
+        try:
+            rec = dict(rq.first_use_vernier(self.dev, self._ask, delta_eV=delta_eV), shift_id=self.shift_id)
+        except Exception as e:
+            print(f"FAIL vernier_check: {type(e).__name__}: {e}")
+            return None
+        if rec.get('passed'):
+            fu = dict(self.session_values.get('_first_use') or {})
+            fu['vernier'] = rec
+            self._save({'_first_use': fu})
+        det = rec.get('detail') or {}
+        self.log(f"vernier_check: SET1 +{delta_eV:g} eV and back: "
+                 + ('PASS, SET1 write lock open' if rec.get('passed') else f"FAIL ({det.get('reason')})")
+                 + f" (SET1 {det.get('set1_start')})")
+        return rec
+
+    def first_use_vernier(self, delta_eV=1.0):
+        """Same as x.vernier_check() (the name the SET1 write lock's message gives)."""
+        return self.vernier_check(delta_eV)
+
+    def goto(self, e_eV, seed=True, backlash=1.0):
+        """Go to a true photon energy: DCCM IN: DCCM to E - DCCM offset and SET1 to DCCM + follow offset (seed=False
+        leaves SET1), both from below; DCCM OUT: SET1 to E."""
+        return self._run('goto', basic.goto, e_eV, seed=seed, backlash=backlash)
+
+    def dccm_in(self, e_eV=None, timeout=60.0):
+        """Insert the DCCM (the MFX attenuator goes to 1 once IN, D76); with e_eV (true eV) the DCCM then moves there
+        from below. The first insertion this shift asks to confirm (YAGs out, ACR told) and opens its write lock."""
+        try:
+            d = self.dev
+            first = d.dccm_state() != 'IN' and not d.interlock.is_open('dccm_insert')
+        except Exception as e:
+            print(f"FAIL dccm_in: {type(e).__name__}: {e}")
+            return None
+        if first and str(self._ask("DG1/DG2 YAGs out and ACR told the DCCM goes in (it serves every HXR hutch)? "
+                                   "Type yes: ")).strip().lower() != 'yes':
+            print("dccm_in: not confirmed")
+            return None
+        try:
+            out = rq.insert_dccm(d, timeout=timeout, first_use=first)
+        except Exception as e:
+            print(f"FAIL dccm_in: {type(e).__name__}: {e}")
+            return None
+        if first and out.get('state_in'):
+            rec = dict(passed=True, t_utc=d.clock.iso(), shift_id=self.shift_id)
+            d.interlock.open_lock('dccm_insert', rec)
+            fu = dict(self.session_values.get('_first_use') or {})
+            fu['dccm_insert'] = rec
+            self._save({'_first_use': fu})
+        self.log(f"DCCM {'IN' if out.get('state_in') else 'NOT IN'} (insert sent: {out.get('sent_insert')}); MFX "
+                 f"attenuator {out.get('att_mfx_before')} -> {out.get('att_mfx_after')}"
+                 + (f"; {out.get('reason')}" if out.get('reason') else ''))
+        mv = None
+        if out.get('state_in') and e_eV is not None:
+            try:
+                mv = basic.dccm_from_below(d, float(e_eV) - sase_dccm.dccm_offset(self))
+                self.log(f"DCCM at {mv.get('rbv_eV', float('nan')):.2f} eV (PLC) for {float(e_eV):.2f} eV true")
+            except BaseException as e:
+                self.log(f"DCCM move to {float(e_eV):.2f} eV true FAILED ({type(e).__name__}: {e}): x.goto(E) to retry")
+                if isinstance(e, KeyboardInterrupt):
+                    raise
+        return dict(out, move=mv)
+
+    def dccm_out(self, att_t=1e-2, timeout=60.0):
+        """Remove the DCCM: the MFX attenuator first goes to min(present, att_t) (D59, never raised), then the
+        removal and a poll for OUT. Asks to confirm (YAGs out, ACR told)."""
+        if float(att_t) > 1e-2:
+            print(f"dccm_out: att_t={att_t:g} refused: the attenuator must be at <= 1e-2 before the DCCM comes out (D59)")
+            return None
+        try:
+            d = self.dev
+            st = d.dccm_state()
+        except Exception as e:
+            print(f"FAIL dccm_out: {type(e).__name__}: {e}")
+            return None
+        if st == 'OUT':
+            print("dccm_out: the DCCM is already OUT")
+            return None
+        if str(self._ask("DG1/DG2 YAGs out and ACR told the DCCM comes out? Type yes: ")).strip().lower() != 'yes':
+            print("dccm_out: not confirmed")
+            return None
+        try:
+            out = rq.remove_dccm(d, att_t=att_t, timeout=timeout)
+        except Exception as e:
+            print(f"FAIL dccm_out: {type(e).__name__}: {e}")
+            return None
+        self.log(f"DCCM {'OUT' if out.get('passed') else 'removal FAILED'}; MFX attenuator {out.get('att_before')} -> "
+                 f"{out.get('att_after')}" + (f"; {out.get('reason')}" if out.get('reason') else ''))
+        return out
+
+    # ---- scans --------------------------------------------------------------------------------------------------
+    def sase_scan(self, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, apply=False, **kw):
+        """DCCM over the top of the SASE (DCCM IN, SET1 fixed): SASE centre and FWHM; apply=True sets the follow offset."""
+        return self._run('sase_scan', sase_dccm.sase_scan, half=half, step=step, read_s=read_s, centre=centre,
+                         record=record, apply=apply, **kw)
+
+    def rowland_scan(self, half=1.0, step=0.05, dwell=1.0, centre=None, record=True, set_peak=True, **kw):
+        """Rowland C6 pitch scan on the AMI export (rowland_roi; signal='frame' for the full frame), peak set or back."""
+        return self._run('rowland_scan', basic.rowland_scan, half=half, step=step, dwell=dwell, centre=centre,
+                         record=record, set_peak=set_peak, **kw)
+
+    def seer_scan(self, axis='y', half=1.0, step=0.1, dwell=2.0, centre=None, record=True, set_peak=True, **kw):
+        """SEER stage alignment scan (axis 'y' / 'z' or motor=) on the AMI export seer_frame (mfx_jet_min_seer.fc)."""
+        return self._run('seer_scan', basic.seer_scan, axis=axis, half=half, step=step, dwell=dwell, centre=centre,
+                         record=record, set_peak=set_peak, **kw)
+
+    def static(self, seconds=60.0, label='', n=1, record=True):
+        """n recorded runs of `seconds` with nothing moving (blanks, references, waits while ACR tunes); < 8.5 min."""
+        return self._run('static', shift3.static, seconds=seconds, label=label, n=n, record=record)
+
+    def basic_xanes(self, grid=None, dwell=3.0, record=True, dccm=None, track=None, e_ref=None, seed_follow=True,
+                    check_beam=True, tfs=None, tfs_clamp=False):
+        """One recorded run over an energy grid (true eV): DCCM IN: DCCM + SET1 (follow offset); DCCM OUT: SET1 only."""
+        return self._run('basic_xanes', basic.basic_xanes, grid=grid, dwell=dwell, record=record, dccm=dccm,
+                         track=track, e_ref=e_ref, seed_follow=seed_follow, check_beam=check_beam, tfs=tfs,
+                         tfs_clamp=tfs_clamp)
+
+    # ---- XRT spectrometer -----------------------------------------------------------------------------------------
+    def xrt_where(self):
+        """XRT axes now, the reference / map check (read only)."""
+        return self._run('xrt_where', basic.xrt_where)
+
+    def xrt_set_reference(self, energy, reason='centred by hand'):
+        """Store the present XRT position as the reference, centred at energy (true eV)."""
+        return self._run('xrt_set_reference', basic.xrt_set_reference, energy, reason=reason)
+
+    def xrt_set_map(self, e0, px0, disp=0.05793, source=''):
+        """Store the pixel map E = e0 + disp (px - px0) for the present XRT position (e.g. Fe edge px = 7111.2 eV)."""
+        return self._run('xrt_set_map', basic.xrt_set_map, e0, px0, disp=disp, source=source)
+
+    def xrt_energy(self, px):
+        """True energy of XRT pixel(s) from the stored map (warns if the arm moved since)."""
+        return self._run('xrt_energy', basic.xrt_energy, px)
+
+    def xrt_goto_guess(self, e_eV=7120.0, offset_deg=None, move=True):
+        """XRT to the GUI position for e_eV (SET1 energy) with the crystal offset (profile: -1.818 deg, 12-12)."""
+        return self._run('xrt_goto_guess', shift3.xrt_goto_guess, e_eV, offset_deg=offset_deg, move=move)
+
+    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True):
+        """XRT crystal rock (Zyla total / GD), peak set from below; SL1L0 at 25 um by hand first."""
+        return self._run('xrt_rock', shift3.xrt_rock, half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak)
+
+    def xrt_calibrate_foil(self, frames=100, apply=True):
+        """Pink Fe-foil XRT map (DCCM OUT; filter wheel waits up to 8 min). Note: it overwrites the session crystal
+        offset with the foil-implied one; x.profile_set(xrt_crystal_offset_deg=...) keeps a hand value."""
+        return self._run('xrt_calibrate_foil', shift3.xrt_calibrate_foil, frames=frames, apply=apply)
+
+    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, recentre_tol_eV=100.0, frames=100,
+                      set1_foil=7115.0):
+        """Whole pink XRT calibration (guess, [op] slits, rock, [op] open, foil); the old th re-centre is off."""
+        return self._run('xrt_calibrate', shift3.xrt_calibrate, e_eV=e_eV, offset_deg=offset_deg, rock=rock,
+                         recentre_tol_eV=recentre_tol_eV, frames=frames, set1_foil=set1_foil)
+
+    def xrt_foil_scan(self, grid=None, dwell=2.0):
+        """DCCM-in XRT Fe-foil runs (foil out, then in) for the DCCM offset offline (offline/xrt_foil_fine.py)."""
+        return self._run('xrt_foil_scan', basic.xrt_foil_scan, grid=grid, dwell=dwell)
+
+    # ---- transfocator ----------------------------------------------------------------------------------------------
+    def tfs_anchor(self, e_eV, z_mm=None):
+        """This shift's best focus on the sample (true eV, stage mm; z_mm None = stage now): anchors the 750 track."""
+        return self._run('tfs_anchor', basic.tfs_anchor, e_eV, z_mm=z_mm)
+
+    def tfs_where(self, e_eV=None):
+        """TFS stage now and the tracked target at e_eV (true eV; default SET1: give e_eV with the DCCM in)."""
+        return self._run('tfs_where', basic.tfs_where, e_eV=e_eV)
+
+
+_METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
+            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'seer_scan', 'static', 'basic_xanes',
+            'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
+            'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

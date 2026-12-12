@@ -319,7 +319,7 @@ def tag_list(tags) -> list:
     return [t.strip() for t in tags if t and t.strip()]
 
 
-def post_elog(msg, tags=None, run=None, ns=None):
+def post_elog(msg, tags=None, run=None, ns=None, expected='mfx102094727'):
     """Post to the experiment eLog via hutch-python's elog object (namespace 'elog', else mfx.db.elog,
     as experiments/102095027.py does). Raises on failure."""
     elog = None
@@ -337,7 +337,7 @@ def post_elog(msg, tags=None, run=None, ns=None):
             elog = None
     if elog is None:
         from mfx.db import elog          # noqa: F811 (hutch-python session module)
-    _check_elog_experiment(elog)
+    _check_elog_experiment(elog, expected)
     elog.post(msg=msg, tags=tag_list(tags), run=run)
 
 
@@ -478,7 +478,7 @@ class Devices:
             if self.world is not None:
                 self.world.elog.post(msg, tags=tags, run=run)
             else:
-                post_elog(msg, tags=tag_list(tags), run=run, ns=self.ns)
+                post_elog(msg, tags=tag_list(tags), run=run, ns=self.ns, expected=self.profile.experiment)
             return None
         except Exception as e:
             err = f"{type(e).__name__}: {e}"

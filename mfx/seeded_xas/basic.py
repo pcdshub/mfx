@@ -57,6 +57,7 @@ class XrtTracker:
 
 
 PICKER_BLADE_PV = 'MFX:DIA:MMS:07:READ_DF'     # pcdsdevices PulsePicker.blade: 0 OPEN, 1/2 CLOSED
+MOTOR_MOVE_TIMEOUT_S = 120.0     # rowland_scan / seer_scan: one move (a stuck axis must not hang the scan forever)
 
 
 class AmiReader:
@@ -671,27 +672,38 @@ def _peak_fit(pos, val, frac=0.5):
 
 
 def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, motor=None, backlash=0.2,
-                 signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True, check_beam=True):
+                 signal='roi', export=None, roi_pv=None, dg1_pv=None, record=True, set_peak=True, check_beam=True,
+                 window='profile', min_contrast=1.5, prefix='rowland', label='rowland_scan'):
     """Rowland crystal pitch scan (C6 TILT by default), relative to the present position: centre +- half in step
     (approached from below, backlash first), dwell s of the AMI-exported Rowland ROI sum / DG1 at each point,
     peak by a quadratic fit over the points above half maximum, motor left at the peak (from below) or put back.
     One free-running DAQ run (record=True) and a points CSV (points/rowland_scan_runNNNN.csv), so the scan can
     also be analysed offline (offline/rowland_scan_offline.py). AMI: mfx_rowland_align.fc (its PvExport nodes
     rowland_roi / rowland_dg1); the PV names are profile ami_rowland_roi_pv / ami_rowland_dg1_pv or roi_pv=/dg1_pv=.
-    Without them the scan still runs and records, and prints the offline command."""
+    Without them the scan still runs and records, and prints the offline command.
+    window: absolute (lo, hi) for the present position, the scan centre and the position the scan leaves (the scan
+    travel itself is bounded by the soft limits); 'profile' = profile rowland_pitch_window for the C6 TILT (12-11:
+    two failed scans left the pitch at 6.11 deg), None = no window. A peak outside the window is not set.
+    min_contrast: no peak is set unless max / median of the signal reaches it; on a zero median only a line of >= 3
+    points (or a maximum at the scan edge) counts (no line: the motor goes back).
+    Ctrl-C or any error: the motor goes back to its start (from below), the DAQ run is ended, CSV and eLog written.
+    prefix / label: AMI export names <export>:<prefix>_roi, _frame, _dg1, _row, _col and the scan name in the
+    printout, the CSV and the eLog line (x.seer_scan() uses prefix='seer')."""
     import numpy as np
     from pcdsdevices.epics_motor import EpicsMotorInterface
     d, p = x.dev, x.profile
     mpv = motor or p.rowland_motors['tilt']
+    lab = 'pitch' if mpv == p.rowland_motors['tilt'] else 'pos'
     # signal: 'roi' = the alignment box of mfx_rowland_align.fc (open in Y: all rows, cols 240-345; the line moves
     # along Y with the pitch) or 'frame' = the whole filtered frame. Centroid row/col read at every point.
     base = (export or getattr(p, 'ami_rowland_export', None) or '').rstrip(':')
     if '<' in base:                          # a placeholder left in the profile: use the MFX default name
         base = 'ami:ana:graph:data'
-    name = {'roi': 'rowland_roi', 'frame': 'rowland_frame'}[signal]
-    roi_pv = roi_pv or (f"{base}:{name}" if base else (getattr(p, 'ami_rowland_roi_pv', None) if signal == 'roi' else None))
-    dg1_pv = dg1_pv or (f"{base}:rowland_dg1" if base else getattr(p, 'ami_rowland_dg1_pv', None))
-    row_pv, col_pv = (f"{base}:rowland_row", f"{base}:rowland_col") if base else (None, None)
+    name = {'roi': f'{prefix}_roi', 'frame': f'{prefix}_frame'}[signal]
+    own = prefix == 'rowland'                # profile PV fallbacks exist only for the Rowland exports
+    roi_pv = roi_pv or (f"{base}:{name}" if base else (getattr(p, 'ami_rowland_roi_pv', None) if own and signal == 'roi' else None))
+    dg1_pv = dg1_pv or (f"{base}:{prefix}_dg1" if base else (getattr(p, 'ami_rowland_dg1_pv', None) if own else None))
+    row_pv, col_pv = (f"{base}:{prefix}_row", f"{base}:{prefix}_col") if base else (None, None)
     m = EpicsMotorInterface(mpv, name='rowland_scan_motor')
     m.wait_for_connection(timeout=5.0)
     p0 = float(m.position)
@@ -700,42 +712,60 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
     lo_lim, hi_lim = m.limits if hasattr(m, 'limits') else (0, 0)
     if lo_lim < hi_lim and (pos[0] - backlash < lo_lim or pos[-1] > hi_lim):
         raise ValueError(f"scan {pos[0] - backlash:.3f}..{pos[-1]:.3f} outside the soft limits {lo_lim}..{hi_lim}")
+    if window == 'profile':
+        window = getattr(p, 'rowland_pitch_window', None) if mpv == p.rowland_motors['tilt'] else None
+    if window is not None:
+        w0, w1 = float(window[0]), float(window[1])
+        bad = [f"{what} {v:.3f}" for what, v in (('present position', p0), ('scan centre', c)) if not w0 <= v <= w1]
+        if bad:
+            raise ValueError(f"{label}: {' and '.join(bad)} outside the allowed window {w0:g}..{w1:g} of {mpv}: set it "
+                             f"by hand into the window (window=None only if the spectrometer was moved on purpose)")
+    try:
+        desc = ' '.join(str(d.get(mpv + s, as_string=True) or '') for s in ('.DESC', '.EGU')).strip()
+    except Exception:
+        desc = ''
     live = bool(roi_pv)
     rdr = None
     if live:
         rdr = AmiReader(x, roi_pv)
         if rdr.mode is None:
-            print(f"rowland_scan: AMI export {roi_pv} not readable by CA or PVA ({getattr(rdr, 'err', '')}): is "
-                  f"mfx_jet_min.fc (or mfx_rowland_align.fc) loaded and applied in AMI?")
+            print(f"{label}: AMI export {roi_pv} not readable by CA or PVA ({getattr(rdr, 'err', '')}): is "
+                  f"the AMI graph that exports it loaded and applied?")
             live = False
         else:
-            print(f"rowland_scan: AMI export read by {rdr.mode.upper()}")
-    print(f"rowland_scan: {mpv} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} ({len(pos)} points, {dwell:g} s each), "
-          f"start {p0:.3f}; signal {'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}"
-          f"{' / ' + dg1_pv if live and dg1_pv else ''}")
+            print(f"{label}: AMI export read by {rdr.mode.upper()}")
+    print(f"{label}: {mpv}{' (' + desc + ')' if desc else ''} {pos[0]:.3f} -> {pos[-1]:.3f} in {step:g} "
+          f"({len(pos)} points, {dwell:g} s each), start {p0:.3f}; signal "
+          f"{'AMI ' + roi_pv if live else 'NONE (record only; offline analysis)'}{' / ' + dg1_pv if live and dg1_pv else ''}")
     if not live:
         print("\033[1;31m!!! no live AMI signal: the scan records but cannot find the peak live.\n"
-              "!!! Load and apply mfx_jet_min.fc in AMI (exports ami:ana:graph:data:rowland_roi / rowland_dg1)\033[0m")
+              f"!!! Load and apply the AMI graph that exports {roi_pv or name} (and {prefix}_dg1)\033[0m")
         ask = getattr(x, '_ask', input)
-        if str(ask("rowland_scan without live signal? type 'go' to record anyway, Enter to stop: ")).strip().lower() != 'go':
-            print("rowland_scan: not started")
+        if str(ask(f"{label} without live signal? type 'go' to record anyway, Enter to stop: ")).strip().lower() != 'go':
+            print(f"{label}: not started")
             return None
-    if check_beam and not beam_check(x, 'rowland_scan'):
-        print("rowland_scan: not started (beam check)")
+    if check_beam and not beam_check(x, label):
+        print(f"{label}: not started (beam check)")
         return None
-    rows, run = [], None
+    rows, run, aborted = [], None, False
     daq = DaqRun(d, d.clock, printer=print) if record else None
     if daq is not None:
         try:
             run = daq.begin(True)          # one free-running, recorded run for the whole scan
-        except Exception as ex:
+        except BaseException as ex:        # a Ctrl-C while the DAQ starts included: never leave it recording
+            try:
+                daq.end()
+            except BaseException as ex2:
+                print(f"WARNING DAQ end: {ex2!r}; end the run from the DAQ GUI")
+            if isinstance(ex, KeyboardInterrupt):
+                raise
             raise RuntimeError(f"DAQ run did not start ({type(ex).__name__}: {ex}); nothing moved. "
                                f"Fix the DAQ or use record=False") from ex
-        print(f"rowland_scan: DAQ recording, run {run if run is not None else '?'}")
+        print(f"{label}: DAQ recording, run {run if run is not None else '?'}")
     try:
-        m.mv(pos[0] - backlash, wait=True)
+        m.mv(pos[0] - backlash, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
         for q in pos:
-            m.mv(q, wait=True)
+            m.mv(q, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
             time.sleep(settle)
             t0 = time.time()
             if live:
@@ -752,39 +782,54 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
             rows.append(dict(pos=q, rbv=float(m.position), value=v, roi=sig, dg1=nrm, n=n, row=rr, col=cc,
                              t0=t0, t1=time.time()))
     except KeyboardInterrupt:
-        print("ABORTED (Ctrl-C)")
+        aborted = True
+        print(f"ABORTED (Ctrl-C): {mpv} goes back to the start {p0:.3f}")
     except BaseException as ex:
         # 12-11: a failed AMI read stopped two scans at their first point and left the pitch 1 deg low each time.
         # Any error: end the run, put the motor back to its start (from below), then raise.
-        print(f"rowland_scan: stopped by {type(ex).__name__}: {ex}; moving {mpv} back to the start {p0:.3f}")
+        print(f"{label}: stopped by {type(ex).__name__}: {ex}; moving {mpv} back to the start {p0:.3f}")
         if daq is not None:
             try:
                 daq.end()
-            except Exception as ex2:
+            except BaseException as ex2:     # a Ctrl-C here must not skip the motor restore below
                 print(f"WARNING DAQ end: {ex2!r}; end the run from the DAQ GUI")
             daq = None
         try:
-            m.mv(p0 - backlash, wait=True)
-            m.mv(p0, wait=True)
-            print(f"rowland_scan: {mpv} back at {float(m.position):.3f}")
+            m.mv(p0 - backlash, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+            m.mv(p0, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+            print(f"{label}: {mpv} back at {float(m.position):.3f}")
         except BaseException as ex3:
-            print(f"\033[1;31mrowland_scan: COULD NOT move {mpv} back to {p0:.3f} ({ex3!r}): do it by hand\033[0m")
+            print(f"\033[1;31m{label}: COULD NOT move {mpv} back to {p0:.3f} ({ex3!r}): do it by hand\033[0m")
         raise
     finally:
         if daq is not None:
             try:
                 daq.end()
-            except Exception as ex:
+            except BaseException as ex:      # a Ctrl-C here must not skip the CSV, the placement and the eLog
                 print(f"WARNING DAQ end: {ex!r}; end the run from the DAQ GUI")
     val = np.array([r['value'] for r in rows], float)
     top = np.nanmax(val) if np.isfinite(val).any() else float('nan')
     for r in rows:
         v = r['value']
         bar = '#' * int(40 * v / top) if (np.isfinite(v) and top > 0 and v > 0) else ''
-        print(f"  pitch {r['pos']:8.3f}   {v:11.4g}   row {r['row']:6.1f} col {r['col']:6.1f}   {bar}")
+        print(f"  {lab} {r['pos']:8.3f}   {v:11.4g}   row {r['row']:6.1f} col {r['col']:6.1f}   {bar}")
     peak, fwhm, edge, how = _peak_fit([r['pos'] for r in rows], val) if live else (None, None, False, 'no signal')
+    fin = val[np.isfinite(val)]
+    med = float(np.median(fin)) if fin.size else float('nan')
+    if not fin.size or not np.isfinite(top) or top <= 0:
+        contrast = float('nan')
+    elif med > 0:
+        contrast = float(top) / med
+    else:
+        # zero median (>= 2 keV sums read exactly 0 off the line): a single stray photon would give inf; on a zero
+        # background accept only a line (>= 3 points above half max: the quadratic fit) or an edge maximum
+        contrast = float('inf') if (edge or str(how).startswith('quadratic')) else float('nan')
+    if peak is not None and min_contrast and not contrast >= min_contrast:
+        peak, fwhm, edge, how = None, None, False, (f"no line: max / median {contrast:.2f} < {min_contrast:g}" if med > 0
+                                                    else "no line: zero background and a one-point maximum")
+    outside = peak is not None and window is not None and not w0 <= peak <= w1
     name = f"run{run:04d}" if isinstance(run, int) else time.strftime('norec_%Y%m%dT%H%M%S')
-    out = x.shift_dir / 'points' / f"rowland_scan_{name}.csv"
+    out = x.shift_dir / 'points' / f"{label}_{name}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, 'w', newline='') as f:
         wr = csv.writer(f)
@@ -793,14 +838,23 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         for i, r in enumerate(rows):
             wr.writerow([i, r['pos'], r['rbv'], r['value'], r['roi'], r['dg1'], r['n'], r['row'], r['col'],
                          r['t0'], r['t1'], mpv, roi_pv])
-    target = peak if (peak is not None and set_peak and not edge) else p0
-    m.mv(target - backlash, wait=True)
-    m.mv(target, wait=True)
+    target = peak if (peak is not None and set_peak and not edge and not aborted and not outside) else p0
+    try:
+        m.mv(target - backlash, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+        m.mv(target, wait=True, timeout=MOTOR_MOVE_TIMEOUT_S)
+    except BaseException as ex:
+        print(f"\033[1;31m{label}: COULD NOT move {mpv} to {target:.3f} ({ex!r}): do it by hand\033[0m")
+        raise
+    left = float(m.position)
+    if abs(left - target) > max(0.5 * step, 1e-3):
+        print(f"\033[1;31m{label}: {mpv} reads {left:.3f}, not {target:.3f} (limit or stall?): check it\033[0m")
     if peak is None:
-        msg = f"rowland_scan {name}: no live peak ({how}); motor back at {p0:.3f}"
+        msg = f"{label} {name}: no live peak ({how}); motor back at {p0:.3f}"
     else:
-        msg = (f"rowland_scan {name}: peak {mpv} = {peak:.3f} ({how}; FWHM "
-               f"{'%.3f' % fwhm if fwhm else '?'}){' AT THE SCAN EDGE: widen half= or move centre=' if edge else ''}; "
+        msg = (f"{label} {name}: peak {mpv} = {peak:.3f} ({how}; FWHM "
+               f"{'%.3f' % fwhm if fwhm else '?'}){' AT THE SCAN EDGE: widen half= or move centre=' if edge else ''}"
+               f"{' OUTSIDE THE WINDOW %g..%g: not set' % (w0, w1) if outside else ''}"
+               f"{' (scan stopped by Ctrl-C)' if aborted else ''}; "
                f"motor {'at the peak' if target == peak else 'back at %.3f' % p0}")
     if peak is not None and rows:
         k = int(np.argmin([abs(r['pos'] - peak) for r in rows]))
@@ -812,12 +866,14 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
                     + "; set the production ROI around it")
     msg += f"; points {out}"
     if record and isinstance(run, int):
-        msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out}")
+        if prefix == 'rowland':
+            msg += (f"; offline: python offline/rowland_scan_offline.py {run} --points {out} "
+                    f"--exp {getattr(p, 'experiment', '')}")
     elif record:
         msg += "; WARNING DAQ run number not read: check the DAQ run table"
     else:
         msg += "; NOT recorded (record=False)"
-    table = '\n'.join(f"  pitch {r['pos']:8.3f}  {r['value']:11.4g}  {signal} {r['roi']:10.4g}  dg1 {r['dg1']:9.4g}"
+    table = '\n'.join(f"  {lab} {r['pos']:8.3f}  {r['value']:11.4g}  {signal} {r['roi']:10.4g}  dg1 {r['dg1']:9.4g}"
                       f"  row {r['row']:6.1f}  col {r['col']:6.1f}" for r in rows)
     note = f"{msg}\n{mpv} scan, {len(rows)} points, {dwell:g} s each, start {p0:.3f}\n{table}"
     # record + eLog (x.log posts with the current DAQ run = this scan's run, the run has ended)
@@ -828,7 +884,23 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         err = ex
     if err is not None or not hasattr(x, 'log'):
         print(f"WARNING eLog/record note failed ({err!r}): {msg}")
-    return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out))
+    return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out), contrast=contrast)
+
+
+def seer_scan(x, axis='y', half=1.0, step=0.1, dwell=2.0, centre=None, motor=None, backlash=0.1, signal='frame',
+              record=True, set_peak=True, check_beam=True, min_contrast=1.5, export=None, window=None, **kw):
+    """SEER (Ge(620) + epix100_1) alignment scan: x.rowland_scan on a SEER stage, relative to the present position.
+    axis 'y' / 'z' = profile seer_parker (MFX:USR:MMS:09 / :08; the axis label of :08 is to confirm); motor= any
+    other motor PV. Signal: the AMI exports <export>:seer_frame (epix100_1 >= 2 keV full-frame sum; 'roi' = the SEER
+    ROI box) / seer_dg1, line centroid seer_row / seer_col, from mfx_jet_min_seer.fc (make_jet_min.py --seer
+    epix100_1). Peak set from below, or the stage goes back (also on any error); one recorded DAQ run, CSV, eLog.
+    The SEER energy map is invalid after any SEER move: take a new one afterwards (DCCM-in lines)."""
+    mpv = motor or x.profile.seer_parker[axis]
+    kw.pop('prefix', None)
+    kw.pop('label', None)
+    return rowland_scan(x, half=half, step=step, dwell=dwell, centre=centre, motor=mpv, backlash=backlash,
+                        signal=signal, export=export, record=record, set_peak=set_peak, check_beam=check_beam,
+                        window=window, min_contrast=min_contrast, prefix='seer', label='seer_scan', **kw)
 
 
 # ---------------------------------------------------------------------------
@@ -942,14 +1014,15 @@ def xrt_energy(x, px):
     return e
 
 
-def _xrt_filter(x, pos, timeout=60.0):
-    """Move the XRT filter wheel (STEP:XRT1:446, deg) and wait."""
+def _xrt_filter(x, pos, timeout=480.0):
+    """Move the XRT filter wheel (STEP:XRT1:446, deg) and wait: it arrives 2.5-6 min after a request (12-11)."""
     from pcdsdevices.epics_motor import EpicsMotorInterface
     if x.dev.world is not None:
         x.dev.world.put(x.profile.xrt_filter_motor + ':MOTR', float(pos))
         return
     m = EpicsMotorInterface(x.profile.xrt_filter_motor + ':MOTR', name='xrt_filter_wheel')
     m.wait_for_connection(timeout=5.0)
+    print(f"XRT filter wheel -> {float(pos):g} deg (2.5-6 min; waiting up to {timeout:.0f} s)")
     m.mv(float(pos), wait=True, timeout=timeout)
     print(f"XRT filter wheel at {m.position:.2f} deg")
 
@@ -982,7 +1055,8 @@ def xrt_foil_scan(x, grid=None, dwell=2.0, order=('out', 'in'), check_beam=False
             _xrt_filter(x, pos['out'])
         except Exception as ex:
             print(f"WARNING XRT foil not taken out ({ex!r}): move STEP:XRT1:446 to {pos['out']} by hand")
-    cmd = (f"python offline/xrt_foil_fine.py --out {runs.get('out')} --in {runs.get('in')}"
+    cmd = (f"python offline/xrt_foil_fine.py --out {runs.get('out')} --in {runs.get('in')} "
+           f"--exp {getattr(p, 'experiment', '')}"
            if runs.get('out') and runs.get('in') else 'incomplete')
     x.log(f"XRT Fe-foil fine scan {g[0]:.1f}-{g[-1]:.1f} eV ({len(g)} points, {dwell:g} s): foil out run "
           f"{runs.get('out')}, foil in run {runs.get('in')}; XRT th {x.dev.xrt.hxrsss.th.position:.4f}; analysis: {cmd}")

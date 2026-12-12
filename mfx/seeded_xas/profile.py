@@ -226,6 +226,14 @@ _TRACK_B = ((7050, 258.97), (7055, 252.74), (7060, 246.51), (7065, 240.27),
             (7130, 158.75), (7135, 152.45), (7140, 146.14), (7145, 139.83),
             (7150, 133.51), (7160, 120.87))
 
+# 750 um prefocus (DIA:01) + TFS 02,04,06 (R_TFS 71.43 um), IP 400.13 m: (energy_eV, stage_mm), lens_plan_tracks.csv
+# (rows 'mixed', 750, 02,04,06). mfx102094427 runs it under an RSWCF (forbidden in the PLC table at 7.1 keV); its
+# measured focus plane is 400.169 m (+39.5 mm of stage): the TFS anchor carries that.
+TRACK_750_246 = ((7050, 208.05), (7055, 199.99), (7060, 191.93), (7065, 183.86), (7070, 175.80), (7075, 167.74),
+                 (7080, 159.69), (7085, 151.63), (7090, 143.57), (7095, 135.51), (7100, 127.46), (7105, 119.40),
+                 (7110, 111.35), (7115, 103.30), (7120, 95.24), (7125, 87.19), (7130, 79.14), (7135, 71.08),
+                 (7140, 63.03), (7145, 54.98), (7150, 46.93), (7155, 38.88), (7160, 30.83), (7163, 26.00))
+
 
 @dataclass(frozen=True)
 class Optics:
@@ -303,6 +311,9 @@ class Detection:
     # von Hamos crystal-6 motors (D73), CONFIRMED (Step 0 section 5); read .RBV only
     rowland_motors: Dict[str, str] = field(default_factory=lambda: {
         'x': 'MFX:SPEC:C6:X', 'rot': 'MFX:SPEC:C6:ROT', 'tilt': 'MFX:SPEC:C6:TILT'})
+    # x.rowland_scan refuses a TILT scan or final pitch outside this (deg; 12-11 runs 101-105 ran at 6.11 deg).
+    # Optima: 12-4 8.10 (set by hand), 12-6 IP foil 8.110, 12-11 jet 8.191-8.201
+    rowland_pitch_window: Optional[Tuple[float, float]] = (7.6, 8.8)
     seer: Dict[str, Any] = field(default_factory=lambda: {
         'crystal': 'Ge(620)', 'radius_mm': 250, 'd_A': 0.8946, 'bragg_deg_7122': 76.6})
     seer_detector: Dict[str, Any] = field(default_factory=lambda: {
