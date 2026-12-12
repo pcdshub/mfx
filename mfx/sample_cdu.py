@@ -14,10 +14,19 @@ status(), find()) and never used to pick an outlet.
 Every write switches real hutch equipment, and the IOC has no access
 security. on(), off() and reboot() ask for confirmation, write 1, 2 or 3
 to the outlet's SetControlAction PV, then wait until the outlet shows the
-result. They write nothing, and raise CDUError, if the outlet is locked,
-still being switched (reboot, delayed on/off), reports an error, or if
-the IOC has no valid reading from the CDU (INVALID alarm). Each write and
-its result are logged at INFO (hutch-python console and session log).
+result. With wait=False they still wait (up to 10 s) until the CDU shows
+it has taken the command. They write nothing, and raise CDUError, if the
+outlet is locked, still being switched (reboot, delayed on/off), reports
+an error, or if the IOC has no valid reading from the CDU (INVALID
+alarm). Each write and its result are logged at INFO (hutch-python
+console and session log).
+
+The IOC reads the CDU every 0.5 s, so a change can take about a second
+to show. After a write, the next switch of the same outlet in this
+session first waits until the IOC can show the result (IOC_LAG), so it
+never acts on the state from before the write, even after Ctrl-C. Other
+sessions, and renames on the web page (read every 5 s), are only seen
+once the IOC shows them.
 
 Notes
 -----
@@ -56,7 +65,15 @@ OUTLET_IDS = tuple(f'{tower}{n}' for tower in 'AB' for n in range(1, 9))
 CONNECT_TIMEOUT = 5.0   # s to wait for Channel Access connections
 SWITCH_TIMEOUT = 15.0   # s to wait for an outlet to read On or Off
 REBOOT_TIMEOUT = 60.0   # s for a reboot (the CDU reboot delay is 5-600 s)
+TAKE_TIMEOUT = 10.0     # s, with wait=False, for the CDU to take a command
+IOC_LAG = 2.0           # s the IOC can take to show a change on the CDU
 POLL = 0.25             # s between status reads (the IOC reads every 0.5 s)
+
+# SetControlAction PV -> monotonic() time of this session's last write to
+# it. The next switch of that outlet first waits until IOC_LAG has passed,
+# so it reads the CDU's response to the write, not the state from before
+# it, even if the wait for that write was cut short (Ctrl-C, an error).
+_last_write = {}
 
 # action: (SetControlAction value, prompt verb, final GetStatus)
 ACTIONS = {
@@ -75,6 +92,12 @@ SETTLED = {
 }
 BUSY = ('Reboot', 'Shutdown', 'PendOn', 'PendOff')
 
+# GetControlState values that show the CDU has taken an on or off command
+TAKEN = {
+    'on': ('PendOn', 'On', 'Idle On', 'Wake On'),
+    'off': ('PendOff', 'Shutdown', 'Off', 'Idle Off', 'Wake Off'),
+}
+
 # What a GetStatus other than On or Off means (Sentry3-MIB outletStatus);
 # on(), off() and reboot() refuse to switch an outlet in one of these
 STATUS_PROBLEMS = {
@@ -87,6 +110,7 @@ STATUS_PROBLEMS = {
     'No Comm': 'the CDU has lost communication with its tower',
     'Reading': 'the CDU is still reading its state',
 }
+WAITING = ('Off (Wait)', 'On (Wait)', 'Reading')  # passing, not errors
 
 
 class CDUError(RuntimeError):
@@ -119,6 +143,22 @@ def _set_failed(control):
 def _log_hint(prefix):
     """Where to look in the IOC log, which also has other CDUs' errors."""
     return f'IOC log: grep {prefix}: {IOC_LOG} | tail'
+
+
+def _reboot_hint(action, ctrl=None):
+    """
+    Warning for a failure after a reboot was written, so that the operator
+    does not power-cycle the outlet a second time. ctrl is the last valid
+    control state, if any.
+    """
+    if action != 'reboot':
+        return ''
+    if ctrl in SETTLED:
+        return (f' The reboot was sent and has ended (control state '
+                f'{ctrl!r}): check the outlet before switching it again.')
+    return (' The reboot was sent and may still be running (the CDU reboot '
+            'delay is 5-600 s): do not reboot again. Check status() until '
+            'it has settled, and use a longer timeout next time.')
 
 
 def _unconnected(signals):
@@ -279,10 +319,13 @@ class SentryOutlet(Device):
             Ask "Turn ON A7 (<live name>)? [y/N]" first; only y or yes
             goes ahead. Use confirm=False in scripts.
         wait : bool, optional
-            Wait until the outlet reads 'On'. If False, return right after
-            the write.
+            Wait until the outlet reads 'On'. If False, return as soon as
+            the CDU shows it has taken the command (e.g. 'PendOn'), within
+            at most 10 s; calls on this outlet are then refused until it
+            has settled.
         timeout : float, optional
-            Seconds to wait for 'On'.
+            Seconds (2 or more) to wait for 'On'. With wait=False, at most
+            10 s are spent waiting for the CDU to take the command.
 
         Returns
         -------
@@ -294,8 +337,9 @@ class SentryOutlet(Device):
         CDUError
             Nothing written: IOC not connected, GetID mismatch, outlet
             locked, still being switched or in an error state, INVALID
-            reading, or a change while the prompt was open. Written: not
-            'On' within timeout, or IOC lost while waiting.
+            reading, or a change (name included) while the prompt was
+            open. Written: not 'On' (or not taken) within timeout, or IOC
+            lost while waiting.
         """
         return self._switch('on', confirm, wait, timeout)
 
@@ -313,8 +357,9 @@ class SentryOutlet(Device):
 
         The outlet must be On (use on() for an outlet that is off). With
         wait=True this returns once the outlet has gone off and is On
-        again. The reboot delay (5-600 s) is a CDU setting that the IOC
-        does not read; pass a longer timeout if it is near or above 60 s.
+        again; with wait=False, once the CDU reports the reboot. The
+        reboot delay (5-600 s) is a CDU setting that the IOC does not
+        read; pass a longer timeout if it is near or above 60 s.
 
         Same parameters, return value and errors as on().
         """
@@ -336,6 +381,8 @@ class SentryOutlet(Device):
             raise _not_connected(f'Outlet {self.outlet_id}', missing)
         cdu_id = self.id.get().strip()
         name = self.outlet_name.get() or 'no name'
+        if _invalid(self.outlet_name):  # e.g. not re-read since an outage
+            name += ', name may be out of date'
         status, ctrl = self.outlet_status.get(), self.ctrl_state.get()
         label = f'{self.outlet_id} ({name})'
 
@@ -379,11 +426,17 @@ class SentryOutlet(Device):
         if not (isinstance(confirm, bool) and isinstance(wait, bool)):
             raise TypeError(f'confirm and wait must be True or False, not '
                             f'{confirm!r} and {wait!r}')
-        if not (isinstance(timeout, numbers.Real) and timeout > 0):
-            raise ValueError(f'timeout must be a number of seconds > 0, '
-                             f'not {timeout!r}')
+        if not (isinstance(timeout, numbers.Real) and timeout >= IOC_LAG):
+            raise ValueError(f'timeout must be a number of seconds >= '
+                             f'{IOC_LAG:g} (the IOC can take that long to '
+                             f'show a change), not {timeout!r}')
         value, verb, target = ACTIONS[action]
 
+        # A write made moments ago may not show in the readbacks yet
+        since = monotonic() - _last_write.get(self.control.pvname,
+                                              float('-inf'))
+        if since < IOC_LAG:
+            sleep(IOC_LAG - since)
         label, status, ctrl = self._check()
         if action == 'reboot' and status != 'On':
             raise CDUError(f'{label} is {status}, not On: only an outlet '
@@ -396,28 +449,41 @@ class SentryOutlet(Device):
             if not _ask(f'{verb} {label}?'):
                 logger.info('Cancelled: %s not changed.', self.outlet_id)
                 return None
-            # The prompt may have been open for a long time: check again
-            label, *now = self._check()
-            if now != [status, ctrl]:
+            # The prompt may have been open for a long time: check again,
+            # name included, so only the outlet confirmed gets switched
+            now = self._check()
+            if now != (label, status, ctrl):
                 raise CDUError(
                     f'{label} changed while the prompt was open (now '
-                    f'{now[0]!r}, control state {now[1]!r}): not switching. '
-                    f'Run it again.')
+                    f'{now[0]}, status {now[1]!r}, control state '
+                    f'{now[2]!r}): not switching. Run it again.')
 
         logger.info('%s: writing %d (%s) to %s', label, value, action,
                     self.control.pvname)
+        _last_write[self.control.pvname] = monotonic()
         self.control.put(value)
-        if not wait:
-            return None
-        status = self._wait_for(action, label, status, ctrl, timeout)
-        logger.info('%s: %s', label, status)
-        return status
+        status, ctrl, done = self._wait_for(action, label, status, ctrl,
+                                            timeout, finish=wait)
+        if done:
+            logger.info('%s: %s', label, status)
+            return status if wait else None
+        logger.info('%s: taken by the CDU (status %r, control state %r), '
+                    'not waiting for %s', label, status, ctrl, target)
+        return None
 
-    def _wait_for(self, action, label, status0, ctrl0, timeout):
-        """Poll the outlet until it shows the action's result; return it."""
+    def _wait_for(self, action, label, status0, ctrl0, timeout, finish=True):
+        """
+        Poll the outlet until it shows the action's result, or with
+        finish=False until the CDU shows it has taken the command (for at
+        most TAKE_TIMEOUT); return the status and control state read then,
+        and whether the action is done.
+        """
         value, _, target = ACTIONS[action]
-        moved = False  # any sign yet that the CDU acted on the write
-        deadline = monotonic() + timeout
+        limit = timeout if finish else min(timeout, TAKE_TIMEOUT)
+        moved = False    # reboot: seen in the 'Reboot' state or off
+        changed = False  # any change at all from the state before the write
+        blind = False    # some readings after the write had an INVALID alarm
+        deadline = monotonic() + limit
         while True:
             try:
                 status, ctrl = self.outlet_status.get(), self.ctrl_state.get()
@@ -425,30 +491,44 @@ class SentryOutlet(Device):
                 raise CDUError(
                     f'{label}: wrote {value} ({action}) to '
                     f'{self.control.pvname}, then lost the IOC while waiting '
-                    f'({exc}). The outlet state is unknown: check status(). '
-                    f'{_log_hint(self.prefix)}') from exc
+                    f'({exc}). The outlet state is unknown: check status().'
+                    f'{_reboot_hint(action)} {_log_hint(self.prefix)}'
+                ) from exc
             invalid = _invalid(self.outlet_status) or _invalid(self.ctrl_state)
+            blind = blind or invalid
             if not invalid:  # INVALID readings can be stale: skip them
                 settled = SETTLED.get(ctrl) == status
+                # A 'Reading' status is no sign of a switch
+                changed = (changed or ctrl != ctrl0
+                           or status not in (status0, 'Reading'))
                 if action == 'reboot':
                     # Done once the outlet went off (or into the 'Reboot'
                     # control state) and is settled On again
                     moved = (moved or ctrl == 'Reboot'
                              or status.startswith('Off'))
+                    taken = moved
                     done = moved and settled and status == 'On'
                 else:
-                    # Transient states such as 'Off (Wait)' just keep
-                    # waiting; a 'Reading' status is no sign of a switch
-                    moved = (moved or ctrl != ctrl0
-                             or status not in (status0, 'Reading'))
+                    # Transient states such as 'Off (Wait)' just keep waiting
+                    taken = ctrl in TAKEN[action] or status.startswith(target)
                     done = settled and status == target
                 if done:
-                    return status
+                    return status, ctrl, True
+                if taken and not finish:
+                    if status in STATUS_PROBLEMS and status not in WAITING:
+                        raise CDUError(
+                            f'{label}: wrote {value} ({action}) to '
+                            f'{self.control.pvname}; the CDU now reports '
+                            f'status {status!r} ({STATUS_PROBLEMS[status]}), '
+                            f'control state {ctrl!r}.{_reboot_hint(action)} '
+                            f'{_log_hint(self.prefix)}')
+                    return status, ctrl, False
             if monotonic() >= deadline:
                 break
             sleep(POLL)
 
-        msg = (f'{label}: not {target} {timeout:g} s after writing {value} '
+        waited = f'not {target}' if finish else 'no sign of the command'
+        msg = (f'{label}: {waited} {limit:g} s after writing {value} '
                f'({action}) to {self.control.pvname}; status {status!r}, '
                f'control state {ctrl!r}')
         if status in STATUS_PROBLEMS:
@@ -458,16 +538,19 @@ class SentryOutlet(Device):
             msg += (' These readings have an INVALID alarm: the IOC has no '
                     'valid reading from the CDU, so the outlet state is '
                     'unknown.')
-        elif not moved:
+        elif blind:
+            msg += (' Some readings after the write had an INVALID alarm, so '
+                    'the CDU may have acted unseen: check status().')
+        elif not changed:
             msg += ' Nothing changed, so the CDU ignored the write'
             if _set_failed(self.control):
                 msg += (" (SetControlAction has an INVALID WRITE alarm: the "
                         "IOC's SNMP set to the CDU failed)")
             msg += (": EPICS writes only work if the CDU's SNMP set (write) "
                     "community is 'public' (CDU web page, SNMP settings).")
-        elif action == 'reboot':
-            msg += (' The CDU reboot delay (5-600 s) may be longer than the '
-                    'timeout: try reboot(timeout=...).')
+        if changed or blind:  # the CDU may have acted on the write
+            seen = moved and not invalid  # the reboot was seen, and its end
+            msg += _reboot_hint(action, ctrl if seen else None)
         raise CDUError(f'{msg} {_log_hint(self.prefix)}')
 
 
