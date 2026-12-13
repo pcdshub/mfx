@@ -13,6 +13,7 @@ an mfx3 restart (same shift).
 """
 import datetime as _dt
 import inspect
+import re
 import json
 import os
 import time
@@ -107,6 +108,111 @@ def _f(v):
 
 def _jsonable(o):
     return float(o) if hasattr(o, '__float__') else str(o)
+
+
+_RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (sase_scan|basic XANES|xanes|stochastic|static|rowland_scan|"
+                       r"seer_scan) ?(run\d+|norec\S*)?")
+XANES_CENTRE_EV = 7132.0          # middle of the heme window; the SASE / band reference for x.next()
+FOLLOW_MAX_AGE_MIN = 30.0         # re-measure the follow offset after this (the SASE drifts with ACR)
+
+
+def _shift_log(x):
+    """(datetime, text) lines of this shift's log.txt."""
+    out = []
+    try:
+        for ln in open(x.shift_dir / 'log.txt'):
+            try:
+                out.append((_dt.datetime.strptime(ln[:19], '%Y-%m-%d %H:%M:%S'), ln[20:].rstrip('\n')))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def assess(x):
+    """(done, todo) for x.next(): done = lines on this shift so far; todo = (why, command, callable or None) in the
+    order to do them. Live readings that fail are skipped (the log alone then decides)."""
+    p = x.profile
+    log = _shift_log(x)
+    now = _dt.datetime.now()
+    runs = {}
+    last_follow = None
+    for t, txt in log:
+        m = _RUN_LINE.match(f"{t:%Y-%m-%d %H:%M:%S} {txt}")
+        if m:
+            runs.setdefault(m.group(2), []).append((t, m.group(3) or '', txt))
+        if txt.startswith('sase_scan') and 'follow offset' in txt or txt.startswith('follow offset SET1 - DCCM') \
+                or "'seed_offset_eV'" in txt:
+            last_follow = t
+    done = []
+    end = SHIFTS.get(x.shift_id, (None, None))[1]
+    if end:
+        left = (_dt.datetime.strptime(end, '%Y-%m-%d %H:%M') - now).total_seconds() / 3600
+        done.append(f"shift {x.shift_id}: {left:.1f} h left")
+    for kind in ('sase_scan', 'xanes', 'basic XANES', 'stochastic', 'static', 'rowland_scan', 'seer_scan'):
+        if kind in runs:
+            r = runs[kind]
+            done.append(f"{kind}: {len(r)} ({'... ' if len(r) > 4 else ''}{', '.join(q[1] for q in r[-4:] if q[1])}; "
+                        f"last {r[-1][0]:%H:%M})")
+    smp = sase_dccm._sample(x)
+    so = getattr(p, 'seed_offset_eV', None)
+    anc = getattr(p, 'tfs_focus_anchor', None)
+    done.append(f"sample {smp or 'NOT SET'}; follow offset {'%+.2f eV' % so if so is not None else 'not measured'}"
+                + (f" ({(now - last_follow).total_seconds() / 60:.0f} min ago)" if last_follow and so is not None else '')
+                + f"; DCCM offset {sase_dccm.dccm_offset(x):+.2f} eV; TFS anchor {anc or 'not set'}")
+    st = set1 = sp = att = pp = None
+    lock = None
+    try:
+        d = x.dev
+        st = d.dccm_state()
+        set1 = rq.VernierRequest(d, d.clock).get()
+        sp = float(d.dccm_setpoint_eV())
+        att = float(d.att_T())
+        pp = d.pp_state()
+        lock = d.interlock.is_open('vernier')
+    except Exception as e:
+        done.append(f"live state not fully readable ({type(e).__name__}): the advice below uses the log")
+    done.append(f"now: DCCM {st}, " + (f"DCCM {sp + sase_dccm.dccm_offset(x):.2f} eV true, " if sp is not None and st == 'IN' else '')
+                + (f"SET1 {set1:.2f}, " if set1 is not None else '') + (f"MFX attenuator T {att:.3g}, " if att is not None else '')
+                + f"picker {pp}")
+    todo = []
+    c = XANES_CENTRE_EV
+    if lock is False:
+        todo.append(("SET1 writes stay locked until this shift's first check (beam on)", 'x.vernier_check()', x.vernier_check))
+    if smp is None:
+        todo.append(("the eLog lines and the points files carry the sample label", "x.set_sample('<label>')", None))
+    if pp is not None and str(pp).upper() != 'OPEN':
+        todo.append((f"the pulse picker reads {pp}", "mfx_pulsepicker.open() (or type open at the scan's beam check)", None))
+    if st == 'IN':
+        if att is not None and att < 0.99:
+            todo.append((f"DCCM in: the MFX attenuator should be at 1 (reads {att:.3g})", 'att(1)', None))
+        if not anc:
+            todo.append(("tfs=True needs this shift's focus; this morning's: 7123 eV at stage 155 mm",
+                         'x.tfs_anchor(7123, 155)', lambda: x.tfs_anchor(7123, 155)))
+        age = (now - last_follow).total_seconds() / 60 if last_follow else None
+        if so is None or age is None or age > FOLLOW_MAX_AGE_MIN:
+            todo.append(("no follow offset yet: SET1 would equal the DCCM setpoint" if so is None else
+                         f"the follow offset is {'%.0f min old' % age if age is not None else 'of unknown age'}; the SASE "
+                         f"drifts with ACR", f'x.sase_scan(centre={c:.0f}, apply=True)',
+                         lambda: x.sase_scan(centre=c, apply=True)))
+        elif sp is not None and set1 is not None and abs(set1 - (sp + so)) > 2.0:
+            todo.append((f"the band is off the SASE: DCCM {sp + sase_dccm.dccm_offset(x):.1f} eV but SET1 {set1:.1f} (a "
+                         f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
+        n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
+        todo.append((f"{n} mono XANES runs so far; ~8 min each, the follow offset re-measured every 3",
+                     f"x.xanes(cycles=6, tfs=True, sase_every=3, centre={c:.0f})",
+                     lambda: x.xanes(cycles=6, tfs=True, sase_every=3, centre=c)))
+    elif st == 'OUT':
+        n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
+        todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",
+                     'x.stochastic(e_lo=7100, e_hi=7165, step=5, dwell=2, runs=3)',
+                     lambda: x.stochastic(e_lo=7100, e_hi=7165, step=5, dwell=2, runs=3)))
+        todo.append(("mono instead: SASE on 7132, then the DCCM in (asks once), re-centre DG1 / DG2 / IP and the jet",
+                     f'x.goto({c - getattr(p, "pink_sase_minus_set1_eV", 2.5):.1f}); x.dccm_in({c:.0f})', None))
+    else:
+        todo.append(("the DCCM state is not readable", 'x.status()', x.status))
+    return done, todo
 
 
 class _Accepted:
@@ -245,6 +351,27 @@ class User:
             fn = getattr(self, name)
             doc = (inspect.getdoc(fn) or '').split('\n')[0]
             print(f"  x.{name}{inspect.signature(fn)}\n      {doc}")
+
+    def next(self, run=True):
+        """What was done this shift and what to do next (from the shift log and the live state); offers to run the
+        next step: nothing runs without a typed yes. Steps that are the operator's call are listed as by hand."""
+        done, todo = assess(self)
+        print("Done this shift:")
+        for line in done:
+            print(f"  {line}")
+        if not todo:
+            print("Next: nothing pending")
+            return None
+        print("Next:")
+        for i, (why, label, fn) in enumerate(todo):
+            print(f"  {i + 1}. {label}{'' if fn else '   [by hand]'}\n       {why}")
+        why, label, fn = todo[0]
+        if not run or fn is None:
+            return todo
+        if str(self._ask(f"run {label} now? type yes: ")).strip().lower() != 'yes':
+            print("next: not run")
+            return todo
+        return fn()
 
     def log(self, note):
         """eLog line with the current DAQ run; also printed and kept in the shift folder's log.txt."""
@@ -546,7 +673,7 @@ class User:
         return self._run('tfs_where', basic.tfs_where, e_eV=e_eV)
 
 
-_METHODS = ('status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
+_METHODS = ('next', 'status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
             'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic',
             'stochastic_fixed', 'xanes', 'grids', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
