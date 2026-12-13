@@ -206,9 +206,9 @@ def assess(x):
             todo.append((f"the band is off the SASE: DCCM {sp + sase_dccm.dccm_offset(x):.1f} eV but SET1 {set1:.1f} (a "
                          f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
         n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
-        todo.append((f"{n} mono XANES runs so far; about 8 min each",
-                     f"x.xanes(cycles=6, tfs=True, centre={c:.0f})",
-                     lambda: x.xanes(cycles=6, tfs=True, centre=c)))
+        todo.append((f"{n} mono XANES runs so far; about 8 min each; TFS fixed (tfs=True tracks it, only on purpose)",
+                     f"x.xanes(cycles=6, centre={c:.0f})",
+                     lambda: x.xanes(cycles=6, centre=c)))
     elif st == 'OUT':
         n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
         todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",
@@ -615,7 +615,7 @@ class User:
         """n recorded runs of `seconds` with nothing moving (blanks, references, waits while ACR tunes); < 8.5 min."""
         return self._run('static', shift3.static, seconds=seconds, label=label, n=n, record=record)
 
-    def xanes(self, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, **kw):
+    def xanes(self, grid='heme', dwell=9.0, cycles=1, tfs=False, track=None, **kw):
         """Mono XANES (DCCM IN): `cycles` runs over a named grid ('heme' 42 points 7100-7165 eV, 'heme_dichroic' 16;
         x.grids()) or a list; each run refused over 8.5 min; tfs=True TFS tracking, track='th' XRT tracking (both
         off by default); sase_every=k re-measures the follow offset every k cycles; parks at the grid centre."""

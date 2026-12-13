@@ -457,7 +457,7 @@ def grids(x=None, dwell=9.0):
     return out
 
 
-def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, e_ref=None, sase_every=0, centre=None,
+def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=False, track=None, e_ref=None, sase_every=0, centre=None,
           check_beam=True, max_minutes=RUN_LIMIT_MIN):
     """Mono XANES (DCCM IN): `cycles` recorded runs over a named grid ('heme': 42 points 7100-7165 eV;
     'heme_dichroic': 16 points; x.grids() lists them) or a list of true energies. Each run is one basic_xanes: DCCM
@@ -474,8 +474,7 @@ def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, e_ref=None,
     if d.dccm_state() != 'IN':
         print("xanes: the DCCM is not IN; mono XANES needs the DCCM band (x.dccm_in(E) first; pink: x.stochastic)")
         return None
-    if tfs is None:
-        tfs = bool(getattr(p, 'tfs_track_scans', False))
+    tfs = bool(tfs)                         # TFS tracking only on request (PI 12-12)
     est = xanes_time(g, dwell, tfs)
     if est > float(max_minutes) * 60:
         dmax = (float(max_minutes) * 60 - (est - len(g) * float(dwell))) / len(g)
