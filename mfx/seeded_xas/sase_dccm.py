@@ -416,16 +416,17 @@ GRIDS = {
     # 16 points for low hit rates: pre-edge 7112-7114 and the dichroic features at 7130, 7137, 7160 (Arcovito 2007)
     'heme_dichroic': [7105.0, 7112.0, 7113.0, 7114.0, 7120.0, 7125.0, 7128.0, 7130.0, 7132.0, 7135.0, 7137.0,
                       7140.0, 7146.0, 7150.0, 7160.0, 7165.0],
-    # ferric (aquomet) Mb, optimized 12-12 (three designs judged on an equal-beamtime Fisher model; results/lbgee/
-    # notes): baseline 7095/7099 inside the 7085-7100 normalization window; uniform 1 eV over 7109-7138 (pre-edge,
-    # rising edge, white line, both main dichroic lobes, robust to -2.6..+1 eV scale shifts); 3-4 eV over the broad
-    # features and the 7160 lobe; 7168-7185 post-edge with near-zero dichroism for the edge jump. 41 points,
-    # 7.6 min at 9 s (8.0 with tfs=True); use centre=7132
-    'metmb': ([7095.0, 7099.0] + [float(e) for e in range(7109, 7139)]
-              + [7141.0, 7144.0, 7148.0, 7152.0, 7156.0, 7160.0, 7168.0, 7176.0, 7185.0]),
-    # 20-point subset for low hit rates: run it at dwell=18 (7.4 min)
-    'metmb_short': [7095.0, 7099.0, 7112.0, 7113.0, 7114.0, 7118.0, 7121.0, 7124.0, 7127.0, 7129.0, 7131.0, 7133.0,
-                    7135.0, 7137.0, 7141.0, 7148.0, 7156.0, 7160.0, 7176.0, 7185.0],
+    # ferric (aquomet) Mb, 12-12: three designs judged on an equal-beamtime Fisher model, then the pre-edge densified
+    # at the PI's request: baseline 7095/7099 inside the 7085-7100 normalization window; 7109 and 0.5 eV over
+    # 7110-7116 (1s->3d pre-edge, 14 points, as basic_xanes); 1 eV over 7117-7138 (rising edge, white line, both main
+    # dichroic lobes); 4-5 eV over 7141-7160 (broad features, the 7160 lobe); 7170/7185 post-edge for the edge jump.
+    # 45 points, 8.3 min modelled at 9 s with the TFS fixed (runs 63-65: the model is about 0.4 min long); use
+    # centre=7132
+    'metmb': ([7095.0, 7099.0, 7109.0] + [7110.0 + 0.5 * i for i in range(13)] + [float(e) for e in range(7117, 7139)]
+              + [7141.0, 7145.0, 7150.0, 7155.0, 7160.0, 7170.0, 7185.0]),
+    # 23-point subset for low hit rates, 0.5 eV over the pre-edge peak: run it at dwell=18 (8.0 min)
+    'metmb_short': [7095.0, 7099.0, 7112.0, 7112.5, 7113.0, 7113.5, 7114.0, 7114.5, 7118.0, 7121.0, 7124.0, 7127.0,
+                    7129.0, 7131.0, 7133.0, 7135.0, 7137.0, 7141.0, 7150.0, 7155.0, 7160.0, 7170.0, 7185.0],
 }
 # basic_xanes time between dwells against the step (12-11 points CSVs, 0.5 s settle); the run start (DAQ begin, the
 # first DCCM approach) and the first TFS approach come on top
