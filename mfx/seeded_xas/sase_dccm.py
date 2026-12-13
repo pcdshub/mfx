@@ -48,7 +48,9 @@ def sase_scan(x, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, appl
     (true eV; DCCM setpoint = E - DCCM offset), a read_s CA mean of (monitor - pedestal) / gas detector at each step,
     Gaussian + constant fit (energy_calib.fit_peak) -> SASE centre and FWHM. A peak at the window edge moves the
     window there and repeats (recentre times). centre: None = where the follow offset puts the SASE (SET1 - offset,
-    or SET1 without one); give centre= (e.g. the SASE seen on the XRT) when that is far off. A fit counts only with the
+    or SET1 without one); give centre= when that is far off: SET1 + 2.5 eV (pink SASE - SET1), or the pink SASE read
+    on the XRT before the DCCM went in (the XRT is downstream of the DCCM: DCCM in, it shows only the mono line,
+    never the SASE). A fit counts only with the
     FWHM inside fwhm_range (8-30 eV: SASE through the ~1 eV band). Afterwards the DCCM sits at the SASE centre (from
     below), or back at its start when there is no fit; a Ctrl-C or an error also puts it back. apply=True sets the follow offset seed_offset_eV = SET1 - SASE centre (DCCM setpoint scale),
     used by basic_xanes / goto (SET1 = DCCM + offset), with SET1, SET2 and KAct of the measurement in the eLog.
@@ -454,7 +456,8 @@ def xanes_time(grid, dwell, tfs=False):
     xs, ys = zip(*_STEP_S)
     steps = np.diff(g)
     ovh = sum(float(np.interp(s, xs, ys)) + max(0.0, s - xs[-1]) * (ys[-1] - ys[-2]) / (xs[-1] - xs[-2]) for s in steps)
-    return len(g) * float(dwell) + ovh + RUN_START_S + (TFS_START_S if tfs else 0.0)
+    dw = sum(float(v) for v in dwell) if isinstance(dwell, (list, tuple)) else len(g) * float(dwell)
+    return dw + ovh + RUN_START_S + (TFS_START_S if tfs else 0.0)
 
 
 def grids(x=None, dwell=9.0):
@@ -513,7 +516,7 @@ def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=False, track=None, e_ref=None
             print(f"xanes cycle {k + 1}: follow offset {'%+.2f eV' % sr['offset_eV'] if sr and sr.get('offset_eV') is not None else 'NOT updated'}")
         print(f"--- xanes cycle {k + 1}/{int(cycles)} ---")
         r = basic.basic_xanes(x, grid=g, dwell=dwell, tfs=tfs, track=track, e_ref=(c if e_ref is None else e_ref),
-                              check_beam=check_beam)
+                              check_beam=check_beam, max_minutes=max_minutes)
         runs.append(r)
         if not r or r.get('status') != 'complete':
             print(f"xanes: stopped after cycle {k + 1} ({(r or {}).get('status', 'not started')})")

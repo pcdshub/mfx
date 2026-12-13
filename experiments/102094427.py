@@ -206,9 +206,10 @@ def assess(x):
             todo.append((f"the band is off the SASE: DCCM {sp + sase_dccm.dccm_offset(x):.1f} eV but SET1 {set1:.1f} (a "
                          f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
         n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
-        todo.append((f"{n} mono XANES runs so far; about 8 min each; TFS fixed (tfs=True tracks it, only on purpose)",
-                     f"x.xanes(grid='metmb', cycles=6, centre={c:.0f})",
-                     lambda: x.xanes(grid='metmb', cycles=6, centre=c)))
+        todo.append((f"{n} mono XANES runs so far. basic_xanes: 51 points 7085-7160 eV (0.5 eV over the pre-edge and "
+                     f"edge), 3 s, about 4.2 min, TFS fixed; dwell up to 8 s fits one run. The shots during the moves "
+                     f"count too: bin them by the XRT line energy offline. Then x.goto({c:.0f}) before the next run",
+                     "x.basic_xanes()", lambda: x.basic_xanes()))
     elif st == 'OUT':
         n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
         todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",

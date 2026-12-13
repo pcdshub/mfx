@@ -1,9 +1,12 @@
-"""x.basic_xanes(): the 51-point XANES grid with no guards, any sample, beam mode or DCCM state.
+"""x.basic_xanes(): the 51-point XANES grid, any sample, beam mode or DCCM state; the only guard is the run length
+(estimated, against the 8.5 min Jungfrau file limit, before anything moves).
 
 DCCM OUT (pink, seeded or SASE): SET1 = grid energy at each point (coupled seed control moves the seed
 crystal with it). DCCM IN: the DCCM goes to E - DCCM offset (accepted this shift, else 0) and SET1 = E
 (no subscan). One free-running DAQ run; points CSV with host times; Ctrl-C ends the run and puts SET1 back.
-The true energy comes offline from the XRT spectrometer (DCCM out) or the DCCM offset (DCCM in).
+The true energy comes offline from the XRT spectrometer: the SASE spectrum (DCCM out) or the mono line (DCCM in,
+shot by shot through the quadratic XRT map), so the shots during the ~1.2-2 s moves between points are binned
+by their XRT energy too; the DCCM offset gives the axis without the XRT.
 """
 import csv
 import math
@@ -339,8 +342,10 @@ def beam_check(x, what='scan'):
 
 
 def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.0, dccm=None,
-                track=None, e_ref=None, seed_follow=True, check_beam=True, tfs=None, tfs_clamp=False):
+                track=None, e_ref=None, seed_follow=True, check_beam=True, tfs=None, tfs_clamp=False, max_minutes=None):
     """dccm: None follows the DCCM state; True/False forces moving / not moving the DCCM.
+    max_minutes: None = the Jungfrau run limit (sase_dccm.RUN_LIMIT_MIN, 8.5 min); a recorded run estimated longer
+    is refused before anything moves (sase_dccm.xanes_time: dwell + measured step overheads + run start).
     track: None/False = XRT parked (no tracking); 'th' = crystal angle follows the energy; 'all' = crystal,
     camera angle and camera Y follow. Relative to where the XRT is now, which must be set for e_ref
     (default: the first grid energy). The XRT goes back to its start position at the end.
@@ -386,6 +391,13 @@ def basic_xanes(x, grid=None, dwell=3.0, settle=0.5, record=True, approach_eV=1.
     tt = None
     if tfs is None:
         tfs = bool(getattr(x.profile, 'tfs_track_scans', False))
+    from . import sase_dccm as _sd           # run-length guard (Jungfrau file limit), before anything moves
+    est = _sd.xanes_time(grid, dws, tfs=bool(tfs))
+    lim = _sd.RUN_LIMIT_MIN if max_minutes is None else float(max_minutes)
+    if record and est > lim * 60:
+        dmax = (lim * 60 - (est - sum(dws))) / len(grid)
+        raise ValueError(f"basic_xanes: {len(grid)} points at {dstr} s take about {est / 60:.1f} min, over the "
+                         f"{lim:g} min run limit: use dwell <= {max(dmax, 0):.1f} s or fewer points")
     if tfs:
         tt = TfsTracker(d, x.profile, grid, clamp=tfs_clamp)
         zs = tt.targets
