@@ -113,7 +113,9 @@ def _jsonable(o):
 _RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (sase_scan|basic XANES|xanes|stochastic|static|rowland_scan|"
                        r"seer_scan) ?(run\d+|norec\S*)?")
 XANES_CENTRE_EV = 7132.0          # middle of the heme window; the SASE / band reference for x.next()
-FOLLOW_MAX_AGE_MIN = 30.0         # re-measure the follow offset after this (the SASE drifts with ACR)
+# The follow offset (SET1 - DCCM) has been stable for hours (PI 12-12): x.next() asks for a new sase_scan only when
+# none is set or the undulator K moved since the last one (an ACR retune moves the SASE: 1 eV ~ dK 2.3e-4 at K 2.54)
+K_CHANGE_MAX = 3e-4
 
 
 def _shift_log(x):
@@ -137,7 +139,7 @@ def assess(x):
     log = _shift_log(x)
     now = _dt.datetime.now()
     runs = {}
-    last_follow = None
+    last_follow = last_k = None
     for t, txt in log:
         m = _RUN_LINE.match(f"{t:%Y-%m-%d %H:%M:%S} {txt}")
         if m:
@@ -145,6 +147,9 @@ def assess(x):
         if txt.startswith('sase_scan') and 'follow offset' in txt or txt.startswith('follow offset SET1 - DCCM') \
                 or "'seed_offset_eV'" in txt:
             last_follow = t
+            mk = re.search(r'KAct (\d+\.\d+)', txt)
+            if mk:
+                last_k = float(mk.group(1))
     done = []
     end = SHIFTS.get(x.shift_id, (None, None))[1]
     if end:
@@ -161,7 +166,7 @@ def assess(x):
     done.append(f"sample {smp or 'NOT SET'}; follow offset {'%+.2f eV' % so if so is not None else 'not measured'}"
                 + (f" ({(now - last_follow).total_seconds() / 60:.0f} min ago)" if last_follow and so is not None else '')
                 + f"; DCCM offset {sase_dccm.dccm_offset(x):+.2f} eV; TFS anchor {anc or 'not set'}")
-    st = set1 = sp = att = pp = None
+    st = set1 = sp = att = pp = kact = None
     lock = None
     try:
         d = x.dev
@@ -171,6 +176,7 @@ def assess(x):
         att = float(d.att_T())
         pp = d.pp_state()
         lock = d.interlock.is_open('vernier')
+        kact = float(d.get(sase_dccm.KACT_PV))
     except Exception as e:
         done.append(f"live state not fully readable ({type(e).__name__}): the advice below uses the log")
     done.append(f"now: DCCM {st}, " + (f"DCCM {sp + sase_dccm.dccm_offset(x):.2f} eV true, " if sp is not None and st == 'IN' else '')
@@ -190,19 +196,19 @@ def assess(x):
         if not anc:
             todo.append(("tfs=True needs this shift's focus; this morning's: 7123 eV at stage 155 mm",
                          'x.tfs_anchor(7123, 155)', lambda: x.tfs_anchor(7123, 155)))
-        age = (now - last_follow).total_seconds() / 60 if last_follow else None
-        if so is None or age is None or age > FOLLOW_MAX_AGE_MIN:
+        dk = (kact - last_k) if (kact is not None and last_k is not None and kact == kact) else None
+        if so is None or (dk is not None and abs(dk) > K_CHANGE_MAX):
             todo.append(("no follow offset yet: SET1 would equal the DCCM setpoint" if so is None else
-                         f"the follow offset is {'%.0f min old' % age if age is not None else 'of unknown age'}; the SASE "
-                         f"drifts with ACR", f'x.sase_scan(centre={c:.0f}, apply=True)',
+                         f"the undulator K moved by {dk:+.4f} since the follow offset was measured (KAct {last_k:.4f} -> "
+                         f"{kact:.4f}, about {abs(dk) / 2.3e-4:.0f} eV of SASE shift)", f'x.sase_scan(centre={c:.0f}, apply=True)',
                          lambda: x.sase_scan(centre=c, apply=True)))
         elif sp is not None and set1 is not None and abs(set1 - (sp + so)) > 2.0:
             todo.append((f"the band is off the SASE: DCCM {sp + sase_dccm.dccm_offset(x):.1f} eV but SET1 {set1:.1f} (a "
                          f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
         n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
-        todo.append((f"{n} mono XANES runs so far; ~8 min each, the follow offset re-measured every 3",
-                     f"x.xanes(cycles=6, tfs=True, sase_every=3, centre={c:.0f})",
-                     lambda: x.xanes(cycles=6, tfs=True, sase_every=3, centre=c)))
+        todo.append((f"{n} mono XANES runs so far; about 8 min each",
+                     f"x.xanes(cycles=6, tfs=True, centre={c:.0f})",
+                     lambda: x.xanes(cycles=6, tfs=True, centre=c)))
     elif st == 'OUT':
         n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
         todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",
@@ -420,7 +426,11 @@ class User:
     def set_follow(self, offset_eV, reason='by hand'):
         """SASE follow offset SET1 - DCCM (eV) by hand; x.sase_scan(apply=True) measures it."""
         self.profile_set(seed_offset_eV=float(offset_eV))
-        self.log(f"follow offset SET1 - DCCM = {float(offset_eV):+.2f} eV ({reason})")
+        try:
+            k = f", KAct {float(self.dev.get(sase_dccm.KACT_PV)):.4f}"
+        except Exception:
+            k = ''
+        self.log(f"follow offset SET1 - DCCM = {float(offset_eV):+.2f} eV ({reason}{k})")
 
     def status(self):
         """One screen, read only: shift, DAQ, beam, DCCM, SET1/SET2/KAct, follow and DCCM offsets, XRT, TFS, Rowland,
