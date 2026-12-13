@@ -482,13 +482,18 @@ def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, e_ref=None,
         raise ValueError(f"xanes: one run over '{name}' at {float(dwell):g} s takes about {est / 60:.1f} min, over the "
                          f"{float(max_minutes):g} min run limit: use dwell <= {max(dmax, 0):.1f} s or a shorter grid")
     c = float(centre) if centre is not None else float(g[len(g) // 2])
+    smp = _sample(x)
+    if smp is None:
+        print(f"\033[1;33mxanes: sample NOT set: {SAMPLE_HINT} (the scan runs anyway)\033[0m")
+    else:
+        print(f"xanes: sample '{smp}'. When the sample changes: {SAMPLE_HINT}")
     if getattr(p, 'seed_offset_eV', None) is None:
         print("\033[1;31mxanes: no follow offset this shift (SET1 would equal the DCCM setpoint): x.sase_scan(centre="
               f"{c:.0f}, apply=True) or x.set_follow(offset)\033[0m")
         if str(getattr(x, '_ask', input)("xanes: type 'go' to scan anyway, Enter to stop: ")).strip().lower() != 'go':
             print("xanes: not started")
             return None
-    print(f"xanes '{name}': {len(g)} points {g[0]:.1f}-{g[-1]:.1f} eV, {float(dwell):g} s, about {est / 60:.1f} min per "
+    print(f"xanes '{name}' on '{smp or 'no sample set'}': {len(g)} points {g[0]:.1f}-{g[-1]:.1f} eV, {float(dwell):g} s, about {est / 60:.1f} min per "
           f"run, {int(cycles)} cycle(s); follow offset {getattr(p, 'seed_offset_eV', None)}, DCCM offset "
           f"{dccm_offset(x):+.2f} eV, TFS {'tracking' if tfs else 'fixed'}, XRT {track or 'parked'}")
     runs = []
@@ -508,7 +513,17 @@ def xanes(x, grid='heme', dwell=9.0, cycles=1, tfs=None, track=None, e_ref=None,
     except Exception as ex:
         print(f"WARNING xanes: DCCM/SET1 not parked at {c:.1f} eV ({ex!r}): x.goto({c:.0f})")
     done = [r for r in runs if r and r.get('status') == 'complete']
-    x.log(f"xanes '{name}' ({len(g)} points {g[0]:.0f}-{g[-1]:.0f} eV, {float(dwell):g} s, TFS {'tracking' if tfs else 'fixed'}, "
+    x.log(f"xanes '{name}' on sample {smp or 'NOT SET'} ({len(g)} points {g[0]:.0f}-{g[-1]:.0f} eV, {float(dwell):g} s, TFS {'tracking' if tfs else 'fixed'}, "
           f"XRT {track or 'parked'}): {len(done)} of {int(cycles)} runs complete: "
           + ', '.join(str(r.get('run')) for r in runs if r) + f"; parked at {c:.1f} eV")
+    print(f"xanes: done on sample '{smp or 'not set'}'. Next sample? {SAMPLE_HINT} before the next x.xanes")
     return runs
+
+
+SAMPLE_HINT = "x.set_sample('<label>'), e.g. 'mb_eq_xtal', 'mbco_xtal', 'cytc_xtal', 'ml_blank'"
+
+
+def _sample(x):
+    """The sample label set with x.set_sample this shift, or None."""
+    smp = str(getattr(getattr(x, 'settings', None), 'sample', '') or '').strip()
+    return None if smp.lower() in ('', 'none', 'unknown', 'not set') else smp
