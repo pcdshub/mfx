@@ -207,8 +207,8 @@ def assess(x):
                          f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
         n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
         todo.append((f"{n} mono XANES runs so far; about 8 min each; TFS fixed (tfs=True tracks it, only on purpose)",
-                     f"x.xanes(cycles=6, centre={c:.0f})",
-                     lambda: x.xanes(cycles=6, centre=c)))
+                     f"x.xanes(grid='metmb', cycles=6, centre={c:.0f})",
+                     lambda: x.xanes(grid='metmb', cycles=6, centre=c)))
     elif st == 'OUT':
         n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
         todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",
