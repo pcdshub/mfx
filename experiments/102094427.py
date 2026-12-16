@@ -31,10 +31,12 @@ SHIFTS = {
     '20261212D': ('2026-12-12 06:00', '2026-12-13 00:00'),     # 18 h
     '20261215N': ('2026-12-15 18:00', '2026-12-16 06:00'),     # Mb-CO: pink stochastic first, then mono XANES (PI 12-15)
 }
-# 12-12 XRT calibration (results/lbgee/xrtcal/xrt_cal.py): DCCM offset true - PLC from the notch line pixels
-# against the pink-foil Fe edge (7111.2 eV); used whenever x.set_dccm_offset has not set one this shift
-DEFAULTS = {'dccm_offset': dict(value=0.30, sigma=0.20, run=7, method='XRT notch runs 2-6 + pink Fe foil run 7',
-                                reason='12-12 XRT calibration (edge 7111.2 eV at px 960.2)', default=True)}
+# 12-15 XRT calibration (shift_notes_20261215N.md, 22:30): DCCM offset true - PLC from the notch-line pixels of runs
+# 104-108 (0.05751 eV/px; the PLC reads 7110.46 eV at px 991) against the pink-foil Fe edge of run 109 (7111.2 eV at
+# px 991). 12-12 value: +0.30 (notch runs 2-6 + pink Fe foil run 7, edge at px 960.2; results/lbgee/xrtcal/xrt_cal.py).
+# Used whenever x.set_dccm_offset has not set one this shift.
+DEFAULTS = {'dccm_offset': dict(value=0.74, sigma=0.15, run=109, method='XRT notch runs 104-108 + pink Fe foil run 109',
+                                reason='12-15 XRT calibration (edge 7111.2 eV at px 991, 0.05751 eV/px)', default=True)}
 # pink SASE centre - SET1: 15:39 sase_scan run 54 (DCCM over the SASE) 7131.56 eV at SET1 7129.00 -> +2.56; the pink
 # runs 8-27 on the run-55 XRT map give +1.7 (06:36 run 1: +7). Not the morning's '7110 eV real at SET1 7120'.
 # Re-check after an ACR change (x.sase_scan with the DCCM in, or the XRT in pink).
@@ -51,10 +53,12 @@ PROFILE = MFX_PROFILE.with_changes(
     rowland_scan_cols=(60, 240), rowland_scan_rows=(500, 704),
     rowland_offline_script='/sdf/home/l/lbgee/seeded_2026/mfx102094427_files/offline/rowland_scan_offline.py',
     pink_sase_minus_set1_eV=PINK_SASE_MINUS_SET1_EV,
-    # XRT map at the present XRT position (th 39.0263, tth 79.7786): run 55 (DCCM in, 51 energies 7085-7160 eV) mono
-    # line against the DCCM energy (PLC + 0.30, the 12-12 notch runs 2-6 + pink Fe foil run 7 calibration): px 983.5 at
-    # 7111.2 eV, 0.05817 eV/px. The morning map (th 38.8843: px 960.2, 0.05800) sits 23.7 px = 1.37 eV lower.
-    xrt_map_e0=7111.2, xrt_map_px0=983.5, xrt_map_disp=0.05817, xrt_map_th=39.0263, xrt_map_tth=79.7786,
+    # XRT map at the present XRT position (th 39.1263, tth 79.7786), 12-15: the Fe foil of the XRT filter wheel (slot
+    # 36 deg) over the camera with a SET1 sweep 7080-7160 (run 109): the edge (steepest drop, 7111.2 eV by the 12-12
+    # convention; Bearden 7112.0 would add 0.8 eV everywhere) at px 991 +- 2; notch runs 104-108 (DCCM in, PLC 7095-7115
+    # eV in 5 eV steps, hutch beam off): 0.05751 eV/px, linear to 0.02 eV. The 12-12 run-55 map (th 39.0263: px 983.5 at
+    # 7111.2 eV, 0.05817 eV/px) read 0.43 eV higher at the edge; the 12-12 morning map (th 38.8843) px 960.2.
+    xrt_map_e0=7111.2, xrt_map_px0=991.0, xrt_map_disp=0.05751, xrt_map_th=39.1263, xrt_map_tth=79.7786,
     # no seeding here: the 12-06 XRT lock (ACR seeding tuning) does not apply. The XRT moves only when a scan is
     # given track='th' / 'all' (off by default); every tracked point logs th, tth, camy (the map moves with them)
     xrt_locked=False)
