@@ -426,6 +426,12 @@ GRIDS = {
     # centre=7132
     'metmb': ([7095.0, 7099.0, 7109.0] + [7110.0 + 0.5 * i for i in range(13)] + [float(e) for e in range(7117, 7139)]
               + [7141.0, 7145.0, 7150.0, 7155.0, 7160.0, 7170.0, 7185.0]),
+    # Mb-CO, 12-15: 16 points that carry the MbCO-type dichroism information of the 12-12 ferric data (analysis_v2:
+    # 7136 and 7138 eV alone carry 27 %; the plan's 'heme_dichroic' omits both): anchors 7105 (pre-edge), 7112/7114
+    # (1s->3d), 7165 (post edge); 7126-7129 (first lobe, Mb-CO white line 7127), 7133-7138 (second lobe), 7156/7160
+    # (third lobe). 2.35 x the information per unit time of 'heme' for that test; not a grid for the edge position.
+    'mbco_dichroic': [7105.0, 7112.0, 7114.0, 7126.0, 7127.0, 7128.0, 7129.0, 7133.0, 7134.0, 7135.0, 7136.0, 7137.0,
+                      7138.0, 7156.0, 7160.0, 7165.0],
     # 23-point subset for low hit rates, 0.5 eV over the pre-edge peak: run it at dwell=18 (8.0 min)
     'metmb_short': [7095.0, 7099.0, 7112.0, 7112.5, 7113.0, 7113.5, 7114.0, 7114.5, 7118.0, 7121.0, 7124.0, 7127.0,
                     7129.0, 7131.0, 7133.0, 7135.0, 7137.0, 7141.0, 7150.0, 7155.0, 7160.0, 7170.0, 7185.0],
@@ -438,7 +444,7 @@ RUN_LIMIT_MIN = 8.5                     # Jungfrau file limit per run (500 GiB a
 
 
 def grid_points(grid):
-    """A named grid ('heme', 'heme_dichroic') or a list of true energies -> sorted unique list (eV)."""
+    """A named grid ('heme', 'heme_dichroic', 'metmb', 'metmb_short', 'mbco_dichroic') or a list of true energies -> sorted unique list (eV)."""
     if isinstance(grid, str):
         if grid not in GRIDS:
             raise ValueError(f"unknown grid {grid!r}: {', '.join(GRIDS)} or a list of energies")

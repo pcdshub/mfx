@@ -29,7 +29,7 @@ BRANCH = '1020947-seeded-xas'         # PI 12-12: the experiment stays on this b
 # shift_id -> (start, end), local time US/Pacific (PI 12-12)
 SHIFTS = {
     '20261212D': ('2026-12-12 06:00', '2026-12-13 00:00'),     # 18 h
-    '20261215N': ('2026-12-15 18:00', '2026-12-16 06:00'),
+    '20261215N': ('2026-12-15 18:00', '2026-12-16 06:00'),     # Mb-CO: pink stochastic first, then mono XANES (PI 12-15)
 }
 # 12-12 XRT calibration (results/lbgee/xrtcal/xrt_cal.py): DCCM offset true - PLC from the notch line pixels
 # against the pink-foil Fe edge (7111.2 eV); used whenever x.set_dccm_offset has not set one this shift
@@ -44,7 +44,12 @@ PROFILE = MFX_PROFILE.with_changes(
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
     tfs_track=TRACK_750_246,           # 750 + TFS 02,04,06 (RSWCF); anchor this shift: x.tfs_anchor(E_real, z)
     tfs_lenses_xanes=(2, 4, 6),
-    rowland_scan_cols=(80, 150),       # Rowland line on epix100_0 (AMI x = column; run 18: peak col 125): no AMI PVs
+    # Rowland line on epix100_0: the analysis finds the line column inside this search window from the run itself
+    # (12-12 runs 27/28 and 63-93: col 148 +- 3, rows 572-646; run 18: col 125) and subtracts two side bands; the
+    # 12-15 script also reports any second peak (K-alpha2 would be 0.7 deg of pitch from K-alpha1; run 18, IP foil:
+    # not reflected, 0.2 % of K-alpha1; peak 8.200 deg, width 0.10 deg = 1.8 eV, line col 123, rows 597-623)
+    rowland_scan_cols=(60, 240), rowland_scan_rows=(500, 704),
+    rowland_offline_script='/sdf/home/l/lbgee/seeded_2026/mfx102094427_files/offline/rowland_scan_offline.py',
     pink_sase_minus_set1_eV=PINK_SASE_MINUS_SET1_EV,
     # XRT map at the present XRT position (th 39.0263, tth 79.7786): run 55 (DCCM in, 51 energies 7085-7160 eV) mono
     # line against the DCCM energy (PLC + 0.30, the 12-12 notch runs 2-6 + pink Fe foil run 7 calibration): px 983.5 at
@@ -116,6 +121,46 @@ XANES_CENTRE_EV = 7132.0          # middle of the heme window; the SASE / band r
 # The follow offset (SET1 - DCCM) has been stable for hours (PI 12-12): x.next() asks for a new sase_scan only when
 # none is set or the undulator K moved since the last one (an ACR retune moves the SASE: 1 eV ~ dK 2.3e-4 at K 2.54)
 K_CHANGE_MAX = 3e-4
+# Rowland: the K-alpha1 maximum of the C6 pitch depends on the position of the emitting volume (12-11: IP foil 8.11
+# deg, jet 8.20 deg) and, weakly, on the Fe spin state; a pitch off the maximum lowers the K-alpha intensity and
+# weights the K-alpha1 line differently (HERFD-type distortion of the XANES). PI 12-15: scan the pitch on every
+# sample in place, and again after anything that moves the source (DCCM in/out, nozzle or jet re-alignment).
+ROWLAND_TOL_DEG = 0.02            # the pitch in use may differ from the scanned maximum by this much (about 0.4 eV)
+ROWLAND_SCAN_PINK_EV = 7142.0     # SET1 for the pink pitch scan: SASE about 2.5 eV higher, all above the edge
+ROWLAND_SCAN_MONO_EV = 7140.0     # mono energy for the pitch scan: on the Mb-CO / ferric white-line plateau
+ROWLAND_FINE = dict(half=0.3, step=0.02, dwell=3.0)
+ROWLAND_COARSE = dict(half=1.0, step=0.05, dwell=2.0)
+
+
+def _rowland_records(x):
+    """This shift's Rowland pitch records by sample label (x.rowland_scan / x.rowland_check save them)."""
+    v = x.session_values.get('_rowland') or {}
+    return dict(v) if isinstance(v, dict) else {}
+
+
+def rowland_state(x, live=True):
+    """(record for the present sample or None, live pitch or None, list of problems). Problems: no scan on this
+    sample this shift; the DCCM state changed since the scan (the beam trajectory and the jet position with it);
+    the live pitch differs from the scanned maximum by more than ROWLAND_TOL_DEG."""
+    smp = sase_dccm._sample(x)
+    rec = _rowland_records(x).get(smp) if smp else None
+    pitch = st = None
+    if live:
+        try:
+            d = x.dev
+            pitch = _f(d.get(x.profile.rowland_motors['tilt'] + '.RBV'))
+            st = d.dccm_state()
+        except Exception:
+            pitch = None
+    probs = []
+    if smp and rec is None:
+        probs.append(f"no Rowland pitch scan on sample '{smp}' this shift")
+    if rec is not None:
+        if st is not None and rec.get('dccm') not in (None, '?') and st != rec.get('dccm'):
+            probs.append(f"the DCCM was {rec.get('dccm')} at the Rowland scan and is {st} now (the trajectory and the jet position changed)")
+        if pitch is not None and pitch == pitch and abs(pitch - float(rec['pitch'])) > ROWLAND_TOL_DEG:
+            probs.append(f"the C6 pitch reads {pitch:.3f} deg but the scan on this sample found {float(rec['pitch']):.3f}")
+    return rec, pitch, probs
 
 
 def _shift_log(x):
@@ -190,6 +235,21 @@ def assess(x):
         todo.append(("the eLog lines and the points files carry the sample label", "x.set_sample('<label>')", None))
     if pp is not None and str(pp).upper() != 'OPEN':
         todo.append((f"the pulse picker reads {pp}", "mfx_pulsepicker.open() (or type open at the scan's beam check)", None))
+    # Rowland pitch on the present sample (PI 12-15): the K-alpha1 maximum moves with the jet position and the sample.
+    # Comes after the band is set (the scan needs flux above the edge) and before any production run.
+    def rowland_todo(st_now):
+        rrec, rpitch, rprobs = rowland_state(x)
+        if smp is None or not rprobs:
+            return None
+        if rrec is None:
+            e_scan = ROWLAND_SCAN_MONO_EV if st_now == 'IN' else ROWLAND_SCAN_PINK_EV
+            return (rprobs[0] + ': the K-alpha1 maximum depends on where the jet is; off it the intensity drops and the '
+                    'XANES shifts (HERFD-type weighting of the line). With the beam above the edge, fine scan +-0.3 deg in '
+                    '0.02, 3 s (coarse half=1.0, step=0.05 first if no line is found); the pitch is set and recorded',
+                    f"x.goto({e_scan:.0f}); x.rowland_scan(half=0.3, step=0.02, dwell=3)",
+                    lambda e=e_scan: (x.goto(e), x.rowland_scan(half=0.3, step=0.02, dwell=3.0))[1])
+        return ('; '.join(rprobs) + ': verify the K-alpha1 maximum (+-0.16 deg, about 1.5 min plus the analysis)',
+                'x.rowland_check()', x.rowland_check)
     if st == 'IN':
         if att is not None and att < 0.99:
             todo.append((f"DCCM in: the MFX attenuator should be at 1 (reads {att:.3g})", 'att(1)', None))
@@ -205,14 +265,22 @@ def assess(x):
         elif sp is not None and set1 is not None and abs(set1 - (sp + so)) > 2.0:
             todo.append((f"the band is off the SASE: DCCM {sp + sase_dccm.dccm_offset(x):.1f} eV but SET1 {set1:.1f} (a "
                          f"basic_xanes leaves the DCCM at its last point)", f'x.goto({c:.0f})', lambda: x.goto(c)))
+        rt = rowland_todo(st)
+        if rt:
+            todo.append(rt)
         n = len(runs.get('xanes', [])) + len(runs.get('basic XANES', []))
         todo.append((f"{n} mono XANES runs so far. basic_xanes: 51 points 7085-7160 eV (0.5 eV over the pre-edge and "
                      f"edge), 3 s, about 4.2 min, TFS fixed; dwell up to 8 s fits one run. The shots during the moves "
                      f"count too: bin them by the XRT line energy offline. Then x.goto({c:.0f}) before the next run",
                      "x.basic_xanes()", lambda: x.basic_xanes()))
     elif st == 'OUT':
+        rt = rowland_todo(st)
+        if rt:
+            todo.append(rt)
         n = len(runs.get('stochastic', [])) + len(runs.get('static', []))
-        todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run",
+        todo.append((f"{n} pink stochastic / static runs so far; SET1 swept back and forth for 8 min per run. 12-12: at T 1 "
+                     f"(1.2 mJ) 8-14 % of the shots hit the jet and the XRT saturated on 87-97 % of them; at T 0.1 85-94 % hit "
+                     f"and 10 x more shots indexed. By hand first: MFX attenuator T 0.1, and check the XRT hproj maximum < 9e5",
                      'x.stochastic(e_lo=7100, e_hi=7165, step=5, dwell=2, runs=3)',
                      lambda: x.stochastic(e_lo=7100, e_hi=7165, step=5, dwell=2, runs=3)))
         todo.append(("mono instead: SASE on 7132, then the DCCM in (asks once), re-centre DG1 / DG2 / IP and the jet",
@@ -410,6 +478,14 @@ class User:
         self.settings.sample = str(name)
         self._save({'_sample': str(name)})
         self.log(f"SAMPLE {name}")
+        rec = _rowland_records(self).get(str(name))
+        if rec is None:
+            print(f"\033[1;33mRowland: no pitch scan on '{name}' this shift. Before the first run on it, with the beam above "
+                  f"the edge: x.rowland_scan(half=0.3, step=0.02, dwell=3) (coarse first if the line is lost: half=1.0, "
+                  f"step=0.05). The K-alpha1 maximum moves with the jet position and the sample.\033[0m")
+        else:
+            print(f"Rowland pitch for '{name}' this shift: {float(rec['pitch']):.3f} deg (run {rec.get('run')}, DCCM "
+                  f"{rec.get('dccm')}); x.rowland_check() verifies it after the sample is back in the beam")
 
     def set_dccm_offset(self, value_eV, sigma_eV, run, method=None, reason=None):
         """DCCM offset (true - PLC, eV) for this shift, e.g. (0.66, 0.10, 12, 'XRT Fe foil, DCCM in'). Value, sigma, run
@@ -465,10 +541,20 @@ class User:
         rd('TFS', lambda: self._tfs_line())
         rd('Rowland C6 pitch', lambda: f"{_f(d.get(p.rowland_motors['tilt'] + '.RBV')):.3f} deg (window "
                                        f"{p.rowland_pitch_window})")
+        rd('Rowland on this sample', lambda: self._rowland_line())
         rd('SEER stages', lambda: ', '.join(f"{k} {_f(d.get(v + '.RBV')):.3f}" for k, v in p.seer_parker.items()))
         rd('sample', lambda: self.settings.sample)
         rd('write locks', lambda: d.interlock.status())
         print('\n'.join(lines))
+
+    def _rowland_line(self):
+        rec, pitch, probs = rowland_state(self)
+        if rec is None:
+            return ('NOT scanned on this sample this shift: x.rowland_scan(half=0.3, step=0.02, dwell=3) at the K-alpha '
+                    'maximum first' if sase_dccm._sample(self) else 'no sample set')
+        txt = (f"{float(rec['pitch']):.3f} deg (FWHM {rec.get('fwhm') or '?'}, run {rec.get('run')}, {rec.get('t', '')[11:16]}, "
+               f"DCCM {rec.get('dccm')}, {rec.get('energy_eV') or '?'} eV)")
+        return txt + ('; ' + '; '.join(probs) + ': x.rowland_check()' if probs else '; OK')
 
     def _tfs_line(self):
         t, p = self.dev.tfs, self.profile
@@ -585,10 +671,66 @@ class User:
                          record=record, apply=apply, **kw)
 
     def rowland_scan(self, half=1.0, step=0.05, dwell=1.0, centre=None, record=True, set_peak=True, **kw):
-        """Rowland C6 pitch scan, peak set or back. Signal: epix100_0 cols 80-150 (cols=, roi_rows=) from the recorded
-        run, analysed on S3DF over ssh after the scan (user=; asked if not set); cols=None: the AMI export."""
-        return self._run('rowland_scan', basic.rowland_scan, half=half, step=step, dwell=dwell, centre=centre,
-                         record=record, set_peak=set_peak, **kw)
+        """Rowland C6 pitch scan, peak set or back. Signal: the K-alpha line found on epix100_0 inside cols 60-240
+        (cols=, roi_rows=) of the recorded run, minus side bands, / DG1, analysed on S3DF over ssh after the scan
+        (user=; asked if not set); cols=None: the AMI export. A peak that is set is recorded for the present sample
+        (x.status, x.next): scan on every sample in place, and again after the DCCM goes in or out or the jet moves."""
+        r = self._run('rowland_scan', basic.rowland_scan, half=half, step=step, dwell=dwell, centre=centre,
+                      record=record, set_peak=set_peak, **kw)
+        self._rowland_record(r)
+        return r
+
+    def _rowland_record(self, r):
+        """Save a set peak of x.rowland_scan for the present sample (this shift's session file) and log it."""
+        if not r or r.get('peak') is None or r.get('target') != r.get('peak') or r.get('edge') or r.get('outside') \
+                or r.get('motor') not in (None, self.profile.rowland_motors['tilt']):
+            return None
+        smp = sase_dccm._sample(self) or 'NOT SET'
+        st = energy = None
+        try:
+            d = self.dev
+            st = d.dccm_state()
+            if st == 'IN':
+                energy = float(d.dccm_setpoint_eV()) + sase_dccm.dccm_offset(self)
+            else:
+                energy = float(rq.VernierRequest(d, d.clock).get()) + float(getattr(self.profile, 'pink_sase_minus_set1_eV', 2.5) or 0.0)
+        except Exception:
+            pass
+        rows = r.get('rows') or []
+        at = min(rows, key=lambda q: abs(q['pos'] - r['peak'])) if rows else {}
+        rec = dict(sample=smp, pitch=float(r['peak']), fwhm=(round(float(r['fwhm']), 3) if r.get('fwhm') else None),
+                   run=r.get('run'), t=time.strftime('%Y-%m-%d %H:%M:%S'), dccm=st,
+                   energy_eV=(round(energy, 1) if energy is not None else None),
+                   line_row=(round(float(at.get('row')), 1) if at and at.get('row') == at.get('row') else None),
+                   line_col=(round(float(at.get('col')), 1) if at and at.get('col') == at.get('col') else None))
+        recs = _rowland_records(self)
+        recs[smp] = rec
+        self._save({'_rowland': recs})
+        self.log(f"ROWLAND sample {smp}: C6 pitch {rec['pitch']:.3f} deg at the K-alpha maximum (FWHM {rec['fwhm'] or '?'} deg, "
+                 f"run {rec['run']}, DCCM {st}, {rec['energy_eV'] or '?'} eV; line row {rec['line_row']} col {rec['line_col']})")
+        return rec
+
+    def rowland_check(self, half=0.16, step=0.02, dwell=3.0, tol=ROWLAND_TOL_DEG, min_contrast=1.2, **kw):
+        """Short Rowland pitch scan around the pitch in use (default +-0.16 deg in 0.02, 3 s, about 1.5 min plus the
+        analysis): the peak is set and the move from the pitch in use is logged; a move above `tol` (0.02 deg, about
+        0.4 eV of K-alpha) means the jet or the beam moved since the last scan. Run it after a sample change, after
+        x.dccm_in / x.dccm_out and after any jet re-alignment; use x.rowland_scan(half=0.3, ...) when the peak is at the
+        edge of the check. min_contrast is lower than the scan's 1.5 because the window sits on the peak."""
+        rec0, pitch0, _ = rowland_state(self)
+        r = self.rowland_scan(half=half, step=step, dwell=dwell, set_peak=True, min_contrast=min_contrast, **kw)
+        if not r:
+            return None
+        start = r.get('start', pitch0)
+        if r.get('peak') is None:
+            self.log(f"rowland_check: no peak within +-{half:g} deg of {start:.3f}: pitch back; x.rowland_scan(half=0.3, step=0.02, dwell=3) (coarse: half=1.0, step=0.05)")
+        elif r.get('edge'):
+            self.log(f"rowland_check: the maximum is at the edge of the +-{half:g} deg window: pitch back at {start:.3f}; x.rowland_scan(half=0.3, step=0.02, dwell=3)")
+        else:
+            dq = float(r['peak']) - float(start)
+            verdict = 'OK' if abs(dq) <= float(tol) else 'MOVED (the jet or the beam moved since the last scan; the production ROI rows may have moved too)'
+            self.log(f"rowland_check: K-alpha maximum {dq:+.3f} deg from the pitch in use ({start:.3f} -> {float(r['peak']):.3f}, "
+                     f"about {dq / 0.0546:+.1f} eV; tolerance {float(tol):g}): {verdict}")
+        return r
 
     def rowland_set(self, pitch, **kw):
         """Rowland C6 pitch to `pitch` from below (inside the pitch window), e.g. a peak analysed by hand; logged."""
@@ -685,7 +827,7 @@ class User:
 
 
 _METHODS = ('next', 'status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
-            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_set', 'seer_scan', 'stochastic',
+            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_check', 'rowland_set', 'seer_scan', 'stochastic',
             'stochastic_fixed', 'xanes', 'grids', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')

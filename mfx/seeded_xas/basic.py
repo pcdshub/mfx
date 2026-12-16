@@ -999,7 +999,8 @@ def rowland_scan(x, half=1.0, step=0.05, dwell=1.0, settle=0.5, centre=None, mot
         err = ex
     if err is not None or not hasattr(x, 'log'):
         print(f"WARNING eLog/record note failed ({err!r}): {msg}")
-    return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out), contrast=contrast)
+    return dict(peak=peak, fwhm=fwhm, edge=edge, rows=rows, run=run, csv=str(out), contrast=contrast,
+                target=target, start=p0, aborted=aborted, outside=outside, motor=mpv, how=how)
 
 
 def seer_scan(x, axis='y', half=1.0, step=0.1, dwell=2.0, centre=None, motor=None, backlash=0.1, signal='frame',
