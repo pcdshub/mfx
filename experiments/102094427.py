@@ -40,7 +40,10 @@ DEFAULTS = {'dccm_offset': dict(value=0.74, sigma=0.15, run=109, method='XRT not
 # pink SASE centre - SET1: 15:39 sase_scan run 54 (DCCM over the SASE) 7131.56 eV at SET1 7129.00 -> +2.56; the pink
 # runs 8-27 on the run-55 XRT map give +1.7 (06:36 run 1: +7). Not the morning's '7110 eV real at SET1 7120'.
 # Re-check after an ACR change (x.sase_scan with the DCCM in, or the XRT in pink).
-PINK_SASE_MINUS_SET1_EV = 2.5
+# pink SASE centroid - SET1, 12-15 run 117 (x.stochastic, XRT map of runs 104-109): median +1.4 eV over the first 100 s;
+# per SET1 point +1.7 (7107.5), +1.6 (7117.5), +1.1 (7127.5), i.e. the SASE moves about 0.88 eV per eV of SET1 (use
+# x.stochastic(..., gain=0.88) for a wide sweep). 12-12 value: +2.5 (run 54 sase_scan +2.56; pink runs 8-27 +1.7).
+PINK_SASE_MINUS_SET1_EV = 1.5
 PROFILE = MFX_PROFILE.with_changes(
     experiment=EXP, elog_tag='sase_xas',
     seed_offset_eV=None,               # SASE follow offset SET1 - DCCM: None until x.sase_scan(apply=True) measures it
