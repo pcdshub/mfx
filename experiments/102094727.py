@@ -173,8 +173,9 @@ _HELP = """mfx102094727 seeded DCCM XAS. Methods in shift order (x.procedure(blo
  sample     x.sample_change(name)  set sample, K-alpha (Rowland) pitch scan at the emission energy, overlap
  fine       x.fine_xanes(cycles=6, dwell=4.0, tfs=None)  ferricyanide A+B in ONE run per cycle (~70 pts), overlap first
  TFS        x.tfs_anchor(E, z=None) after the focus scan; x.tfs_where(E); scans tfs=True (or profile_set(tfs_track_scans=True))
- XRT cal    x.xrt_calibrate(7120)  (pink: best guess, slits closed -> rock, slits open -> foil, re-centre); parts:
-            x.xrt_goto_guess(E) x.xrt_rock() x.xrt_calibrate_foil()
+ XRT cal    x.xrt_calibrate(7120)  (pink: best guess; the code closes the FEE slits sl1l0 -> rock -> puts them
+            back -> Fe foil -> map, which follows tth); parts: x.xrt_goto_guess(E) x.xrt_rock(slit_mm=0)
+            x.xrt_calibrate_foil(); x.xrt_line() where the beam is (read only); x.fee_slits() widths, x.fee_slits(mm)
  seeding    x.seed_quality(label='sase') once with SASE, then x.seed_quality() while ACR tunes (DCCM out; posts to the eLog, elog=False prints only)
  static     x.static(seconds=60, label='', n=1)  recorded run(s), nothing moves; DG1/GD + setpoints + eLog
  shift 3    x.seed_check()  crystal/chicane vs 12-06; x.ab_compare()  seeded vs SASE through the DCCM (ACR switches)
@@ -916,26 +917,44 @@ class User:
         one DAQ run of dwell_s per block; DG1 per pulse / per mJ, G_pulse and G_mJ vs SASE; CSV + eLog table."""
         return self._s3('ab_compare', sequence=sequence, dwell_s=dwell_s, peak=peak, record=record)
 
-    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0):
+    def xrt_calibrate(self, e_eV=7120.0, offset_deg=None, rock=True, set1_foil=7115.0, slit_mm=0.0):
         """Whole XRT initial calibration at e_eV from a best guess (pink SASE, DCCM OUT): XRT to the GUI
-        position with the last offset, [op] slits closed -> rock, [op] slits open -> Fe foil out/in -> offset;
-        re-centre on the measured e_eV and foil check again if more than 1 eV off. Prompts at each hand step."""
-        return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil)
+        position with the crystal angle offset, FEE slits closed horizontally to slit_mm (0-1 mm; 0 = the PI's
+        SL1L0 gap of 25 um, nominal reading '0'; the code moves sl1l0 when it may and puts the width back;
+        slit_mm=None, no write access or slits already narrow: [op] by hand) -> rock -> [op] Enter with the slits
+        open (asked again while they read < 1 mm; 'narrow' goes on) -> Fe foil out/in -> camera-centre energy, pixel
+        map and reference (the map follows tth; no re-centre, the offset stays). Prompts at each step."""
+        return self._s3('xrt_calibrate', e_eV=e_eV, offset_deg=offset_deg, rock=rock, set1_foil=set1_foil,
+                        slit_mm=slit_mm)
 
     def xrt_goto_guess(self, e_eV=7120.0, offset_deg=None, move=True):
-        """XRT to the GUI position for e_eV with the crystal angle offset (default: this shift's, else -1.84)."""
+        """XRT to the GUI position for e_eV with the crystal angle offset (default: this shift's profile value)."""
         return self._s3('xrt_goto_guess', e_eV=e_eV, offset_deg=offset_deg, move=move)
 
-    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True):
+    def xrt_rock(self, half=0.15, step=0.01, dwell=1.0, axis='th', set_peak=True, slit_mm=None):
         """XRT crystal rocking scan for the slitted pink beam (FEE slits closed horizontally, line centred on the
-        camera): th from below over +-half deg, Zyla total / GD each point, peak set. Explicit call: allowed with
-        the XRT locked."""
-        return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak)
+        camera): th from below over +-half deg, Zyla total / GD each point, fit on the th readbacks, peak set
+        (stopped: back to the start). slit_mm=0: the code closes the FEE slits for the scan (from an open width
+        only) and puts the width back. Explicit call: allowed with the XRT locked."""
+        return self._s3('xrt_rock', half=half, step=step, dwell=dwell, axis=axis, set_peak=set_peak, slit_mm=slit_mm)
+
+    def fee_slits(self, xwidth=None, force=False):
+        """FEE power slits SL1L0 (sl1l0): no argument prints the x / y widths, the x centre and the blade DMOVs (read
+        only), a request the PLC lost or refused, and whether this session may move the x width; xwidth=<mm> (0-12,
+        else force=True) waits for the blades, moves the horizontal width and waits (vertical untouched; the PLC
+        moves only on a changed request, the code handles that). The way back after a Ctrl-C: x.fee_slits(<mm>)."""
+        return self._s3('fee_slits', xwidth=xwidth, force=force)
+
+    def xrt_line(self, frames=20, offset_eV=None):
+        """Read-only: XRT line centroid / FWHM / total and its energy (this shift's map, else the best guess from the
+        camera arm tth: GUI energy of tth + offset_eV, -4.5 eV on 12-11), with SET1 / SET2. Use at shift start to see
+        what ACR delivered."""
+        return self._s3('xrt_line', frames=frames, offset_eV=offset_eV)
 
     def xrt_calibrate_foil(self, frames=100, disp=None, px_center=None, apply=True):
         """Pink XRT energy calibration after x.xrt_rock and the slits open again: Zyla with the XRT Fe foil out then
-        in; edge px = 7111.2 eV -> energy at the camera centre -> crystal angle offset vs the XRT GUI formula.
-        apply=True stores the offset, the XRT reference and the pixel map for this shift."""
+        in; edge px = 7111.2 eV -> energy at the camera centre and the tth convention offset (E_c - GUI energy of tth).
+        apply=True stores the XRT reference and the pixel map for this shift (not the crystal angle offset)."""
         return self._s3('xrt_calibrate_foil', frames=frames, disp=disp, px_center=px_center, apply=apply)
 
     def seed_quality(self, frames=30, band_eV=1.0, label=None, ref='sase', elog=True):
