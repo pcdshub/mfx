@@ -524,11 +524,13 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     maximum (argmax if that is invalid), SET1 left at the peak (from below) or put back. No DAQ run, no guards."""
     from .subscan import log_parabola
     import numpy as np
-    if str(getattr(x.settings, 'beam_mode', '')).lower() == 'sase':
-        print("\033[1;33moverlap: beam mode SASE: the SASE spectrum is broad, so the scan shows a plateau, not a peak "
-              "(12-11: flat for SET1 = DCCM + 23..32 eV). It records and reports, but set the offset by hand from the "
-              "plateau centre: x.profile_set(seed_offset_eV=...). basic_xanes/fine_xanes need no overlap in SASE.\033[0m")
-        update_offset = False
+    sase = str(getattr(x.settings, 'beam_mode', '')).lower() == 'sase'
+    if sase:
+        print("\033[1;33moverlap: beam mode SASE: the scan shows the SASE band (10-30 eV wide) through the DCCM, not a seeded "
+              "peak. SET1 is set to the band centre (midpoint of the half-maximum crossings) and the follow offset "
+              "SET1 - DCCM is stored when both crossings are inside the scan; widen half= if they are not.\033[0m")
+        if half is None:
+            half, step = 20.0, max(float(step), 1.0)
     if half is None:
         known = 'seed_offset_eV' in (getattr(x, 'session_values', None) or {})
         if not known and centre is None:
@@ -541,7 +543,10 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
             centre, check_beam, step = w['peak_set1_eV'], False, min(step, 0.25)
         half = 5.0
     d, p = x.dev, x.profile
-    mon_key = monitor or x.settings.tput_mon or p.throughput_default
+    mon_key = str(monitor or x.settings.tput_mon or p.throughput_default).upper()      # 'dg1' (default), 'dg2', 'hxx'
+    if mon_key not in p.throughput_monitors:
+        print(f"overlap: monitor {monitor!r} unknown; use one of {', '.join(sorted(k.lower() for k in p.throughput_monitors))}")
+        return None
     mon = p.throughput_monitors[mon_key]
     vr = VernierRequest(d, d.clock)
     set1_0 = vr.get()
@@ -595,7 +600,25 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
         print(f"NO PEAK: contrast {contrast:.2f} < {min_contrast} (flat {mon_key}/GD: no beam on {mon_key}, or the "
               f"seed is outside the window); seed_offset_eV and SET1 not changed")
         ok = np.zeros_like(ok)
-    if ok.sum() >= 3:
+    band_fwhm = None
+    if sase and ok.sum() >= 5:
+        # SASE: the band centre from the half-maximum crossings of (ratio - scan ends), both inside the scan
+        xs = np.array([q[0] for q in rows], float); base = ends if ends == ends else float(np.nanmin(t))
+        lvl = base + 0.5 * (top - base); above = np.isfinite(t) & (t >= lvl)
+        idx = np.nonzero(above)[0]
+        if idx.size and idx[0] > 0 and idx[-1] < len(t) - 1:
+            i0, i1 = idx[0], idx[-1]
+            xl = xs[i0 - 1] + (lvl - t[i0 - 1]) / (t[i0] - t[i0 - 1]) * (xs[i0] - xs[i0 - 1])
+            xr = xs[i1] + (lvl - t[i1]) / (t[i1 + 1] - t[i1]) * (xs[i1 + 1] - xs[i1])
+            peak, band_fwhm = 0.5 * (xl + xr), xr - xl
+            if not (8.0 <= band_fwhm <= 40.0):
+                edge = True
+                print(f"NOTE SASE band FWHM {band_fwhm:.1f} eV outside 8-40 eV: SET1 - DCCM not updated")
+            print(f"  SASE band: centre SET1 {peak:.2f} eV, FWHM {band_fwhm:.1f} eV (half-maximum crossings {xl:.1f} and {xr:.1f})")
+        else:
+            peak, edge = rows[int(np.nanargmax(t))][0], True
+            print("NOTE SASE band not inside the scan (a half-maximum crossing is missing): widen half= (SET1 - DCCM not updated)")
+    elif ok.sum() >= 3:
         i = int(np.nanargmax(t))
         if 0 < i < len(t) - 1 and np.all(t[i - 1:i + 2] > 0):
             dlt, valid, _ = log_parabola(t[i - 1], t[i], t[i + 1])
@@ -613,7 +636,8 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
     if peak is not None and set_peak:
         vr.write(peak - 1.0, settle_s=0.0)
         vr.write(peak, settle_s=settle)
-        msg = f"overlap: peak SET1 {peak:.2f} eV at DCCM {dccm:.2f} eV (SET1 - DCCM {peak - dccm:+.2f} eV); SET1 set to the peak"
+        what = f"SASE band centre (FWHM {band_fwhm:.1f} eV)" if band_fwhm is not None else "peak"
+        msg = f"overlap: {what} SET1 {peak:.2f} eV at DCCM {dccm:.2f} eV (SET1 - DCCM {peak - dccm:+.2f} eV, {mon_key}/GD); SET1 set there"
     else:
         vr.write(set1_0 - 1.0, settle_s=0.0)
         vr.write(set1_0, settle_s=settle)
@@ -637,7 +661,7 @@ def overlap(x, half=None, step=0.5, read_s=1.0, settle=0.3, centre=None, set_pea
             msg += f"; seed_offset_eV not updated: {ex!r}"
     x.log(msg)
     return dict(peak_set1_eV=peak, dccm_eV=dccm, offset_eV=(peak - dccm) if peak is not None else None, rows=rows,
-                run=run, csv=str(out), peak_over_ends=poe, half=half)
+                run=run, csv=str(out), peak_over_ends=poe, half=half, band_fwhm_eV=band_fwhm, monitor=mon_key, edge=edge)
 
 
 def goto(x, e_eV, seed=True, backlash=1.0, track=None, tfs=False):

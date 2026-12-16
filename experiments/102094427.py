@@ -671,6 +671,13 @@ class User:
         return out
 
     # ---- scans --------------------------------------------------------------------------------------------------
+    def overlap(self, half=None, step=0.5, read_s=1.0, monitor=None, record=True, **kw):
+        """Vernier (SET1) over the DCCM at a fixed DCCM energy (DCCM IN): monitor / GD against SET1. Seeded beam: the
+        line peak; SASE: the band centre from the half-maximum crossings (half defaults to 20 eV, step 1 eV). SET1 is
+        left at the peak / centre and the follow offset SET1 - DCCM is stored (x.goto, basic_xanes, x.xanes use it).
+        monitor: 'dg1' (default), 'dg2' or 'hxx' (the HXX IPM, upstream of the hutch). One DAQ run (record=True)."""
+        return self._run('overlap', basic.overlap, half=half, step=step, read_s=read_s, monitor=monitor, record=record, **kw)
+
     def sase_scan(self, half=30.0, step=2.0, read_s=1.0, centre=None, record=True, apply=False, **kw):
         """DCCM over the top of the SASE (DCCM IN, SET1 fixed): SASE centre and FWHM; apply=True sets the follow offset.
         track='th'/'all': the XRT follows the DCCM; tfs=True: the TFS stage keeps the focus (both off by default)."""
@@ -834,7 +841,7 @@ class User:
 
 
 _METHODS = ('next', 'status', 'help', 'log', 'set_sample', 'profile_set', 'set_dccm_offset', 'set_follow', 'vernier_check',
-            'goto', 'dccm_in', 'dccm_out', 'sase_scan', 'rowland_scan', 'rowland_check', 'rowland_set', 'seer_scan', 'stochastic',
+            'goto', 'dccm_in', 'dccm_out', 'overlap', 'sase_scan', 'rowland_scan', 'rowland_check', 'rowland_set', 'seer_scan', 'stochastic',
             'stochastic_fixed', 'xanes', 'grids', 'static', 'basic_xanes',
             'xrt_where', 'xrt_set_reference', 'xrt_set_map', 'xrt_energy', 'xrt_goto_guess', 'xrt_rock',
             'xrt_calibrate_foil', 'xrt_calibrate', 'xrt_foil_scan', 'tfs_anchor', 'tfs_where')
